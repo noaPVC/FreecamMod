@@ -54,7 +54,7 @@ Build the project:
 ```bash
 cmake --build build --config Release
 ```
-The built DLL will be located in: `build/Release/FreecamMod.dll`
+The build produces `build/Release/Freecam.dll`. See [Development notes](DEVELOPMENT.md) for the x64 build, offline playback tests and project roadmap.
 
 ## Credits & References
 [EROverlay](https://github.com/koalabear420/EROverlay) – Reference and partial code usage  

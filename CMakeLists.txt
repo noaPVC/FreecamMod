@@ -46,3 +46,22 @@ add_custom_target(GenerateBuildInfoHeader ALL
 
 add_dependencies(${PROJECT_NAME} GenerateBuildInfoHeader)
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_BINARY_DIR}/generated)
+
+option(FREECAM_BUILD_TESTS "Build offline camera playback tests" OFF)
+if(FREECAM_BUILD_TESTS)
+    enable_testing()
+    add_executable(FreecamPlaybackTests
+        tests/playback.cpp
+        src/core/features/path_recorder.cpp
+        src/core/timeline/timeline.cpp
+        src/utils/debug.cpp
+        src/utils/types.cpp
+    )
+    target_include_directories(FreecamPlaybackTests PRIVATE src)
+    target_link_libraries(FreecamPlaybackTests PRIVATE imgui)
+
+    foreach(case IN ITEMS recorder-empty recorder-single recorder-still recorder-hold recorder-tail recorder-mixed
+                          timeline-midpoint timeline-end timeline-overshoot timeline-limit)
+        add_test(NAME ${case} COMMAND FreecamPlaybackTests ${case})
+    endforeach()
+endif()

@@ -77,7 +77,7 @@ void PathRecorder::PlayNextFrame(GameData::Camera* camera) {
 
     ++framesPlayed;
 
-    if (positions.isFullyRestored && rotations.isFullyRestored && fovs.isFullyRestored) {
+    if (framesPlayed >= framesRecorded) {
         EndPlay();
     }
 }

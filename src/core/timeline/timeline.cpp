@@ -35,24 +35,20 @@ void Timeline::Update(GameData::GameRend* gameRend, float dt) {
     auto* freeCamera = gameRend->csDebugCam;
     if (!freeCamera) return;
 
+    bool reachedEnd = false;
     if (is_playing) {
-        time += dt;
-
-        float last_time = GetLastKeyframeTime();
-        if (last_time && last_time < time) {
-            time = last_time;
-            is_playing = false;
-        }
-
-        if (time >= max_time) {
-            time = max_time;
-            is_playing = false;
-        }
+        const float lastTime = GetLastKeyframeTime();
+        const float endTime = lastTime > 0.0f ? std::min(lastTime, max_time) : max_time;
+        time = std::min(time + dt, endTime);
+        reachedEnd = time >= endTime;
     }
 
     fovTrack.Update(freeCamera, time, is_playing);
     posTrack.Update(freeCamera, time, is_playing);
     rotTrack.Update(freeCamera, time, is_playing);
+
+    // Tracks write to the camera only while playing, including the final sample.
+    if (reachedEnd) StopPlay();
 }
 
 void Timeline::AddAllKeyframes(float time) {

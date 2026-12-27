@@ -13,9 +13,8 @@ class PathRecorder {
             T data;
         };
 
-        int framesRestored = 0;
+        size_t currentIndex = 0;
         std::vector<FrameData> framesData;
-        bool isFullyRestored = false;
 
         void Record(int frame, T data) {
             if (framesData.empty() || framesData.back().data != data) {
@@ -24,24 +23,16 @@ class PathRecorder {
             }
         }
 
-        T& GetNextFrameData(int frame) {
-            int size = framesData.size();
-            if (framesRestored >= size) {
-                isFullyRestored = true;
-                return framesData[size - 1].data;
+        const T& GetNextFrameData(int frame) {
+            // Frame zero is always recorded. Hold each sample until the next change.
+            while (currentIndex + 1 < framesData.size() && framesData[currentIndex + 1].frame <= frame) {
+                ++currentIndex;
             }
-
-            FrameData& frameData = framesData[framesRestored];
-            if (frame == frameData.frame) {
-                ++framesRestored;
-            }
-
-            return frameData.data;
+            return framesData[currentIndex].data;
         }
 
         void Restart() {
-            framesRestored = 0;
-            isFullyRestored = false;
+            currentIndex = 0;
         }
 
         void Clear() {
