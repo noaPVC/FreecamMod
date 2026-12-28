@@ -65,6 +65,7 @@ void Freecam::Run() {
 
     while (isRunning) {
         if (actionMgr.IsPressed(ActionType::ExitMod)) break;
+        Logger::Drain();
         Sleep(10);
     }
 }

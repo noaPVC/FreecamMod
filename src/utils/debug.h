@@ -21,12 +21,14 @@
 #endif
 
 class Logger {
-	static inline const std::string logFileName = "log.txt";
-
 public:
+    static constexpr size_t QueueLimit = 256;
+    static constexpr size_t HistoryLimit = 512;
+    static constexpr size_t FileLimit = 2 * 1024 * 1024;
+    static void Drain();
     static void Shutdown();
 
-    static void InitFile(std::filesystem::path folderPath);
+    static void InitFile(const std::filesystem::path& folderPath, const char* build);
 
     static void Log(const char* level, const char* fmt, ...);
 
@@ -37,13 +39,7 @@ public:
         return p ? p + 1 : path;
     }
 
-    static inline std::vector<std::string> GetLogLines() { return logLines; }
-
-private:
-    static void Print(const char* level, const char* fmt, va_list args);
-
-    static inline std::ofstream logFile;
-    static inline std::vector<std::string> logLines;
+    static std::vector<std::string> GetLogLines();
 };
 
 struct ScopeProfiler {

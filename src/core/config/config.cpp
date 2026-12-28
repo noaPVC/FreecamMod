@@ -1,4 +1,5 @@
 #include "config.h"
+#include "build_info.h"
 
 #include <cctype>
 #include <stdio.h>
@@ -16,10 +17,7 @@ bool Config::Initialize(HMODULE hModule, ActionManager& actionMgr) {
 
     std::filesystem::create_directories(modDirectoryPath);
 
-    Logger::InitFile(modDirectoryPath);
-    LOG_INFO("Initializing Config...");
-    LOG_INFO("DLL Path: %s", dllPath.string().c_str());
-    LOG_INFO("Config path: %s", configFilePath.string().c_str());
+    Logger::InitFile(modDirectoryPath, MOD_VERSION);
 
     file = mINI::INIFile(configFilePath);
     if (!file) {
