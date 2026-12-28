@@ -1,5 +1,6 @@
 #pragma once
 #include "core/features/scenery_gate.h"
+#include "hook/grid_stream.h"
 #include "gui/helpers.h"
 
 namespace SceneryGate {
@@ -11,6 +12,9 @@ inline void Panel() {
         ImGui::TextWrapped("Filter unavailable. The map overlay stays visible.");
         return;
     }
+#ifdef FREECAM_GRID
+    Grid::Panel();
+#endif
     const auto state = gate.Read(Now());
     const bool automatic=gate.coverage.Enabled();
     const auto* area=gate.coverage.Active(gate.coverage.token.load());

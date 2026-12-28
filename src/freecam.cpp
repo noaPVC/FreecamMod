@@ -1,6 +1,7 @@
 #include "freecam.h"
 #ifdef FREECAM_DYNAMIC
 #include "core/features/scenery_gate.h"
+#include "hook/grid_stream.h"
 #include "hook/scenery_draw.h"
 #endif
 
@@ -90,6 +91,9 @@ void Freecam::Run() {
             DX12Hook::CheckStartup();
 #ifdef FREECAM_DYNAMIC
             SceneryGate::gate.Pump();
+#ifdef FREECAM_GRID
+            Grid::Pump();
+#endif
 
 #endif
             Logger::Drain();

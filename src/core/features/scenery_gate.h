@@ -1,6 +1,7 @@
 #pragma once
 #include "core/features/scenery_coverage.h"
 #include "utils/debug.h"
+#include "hook/grid_stream.h"
 #include <atomic>
 #include <chrono>
 #include <algorithm>
@@ -115,6 +116,9 @@ struct Gate {
     void StopCamera() {
         restart = true;
         coverage.Stop();
+#ifdef FREECAM_GRID
+        Grid::Stop();
+#endif
 
         Publish(0, Reason::Idle);
     }
@@ -157,6 +161,9 @@ struct Gate {
         if (!ready) return;
         const auto start = Clock::now();
         auto s = Flight::Observe(Flight::Build::Ww2720, camera, player, world);
+#ifdef FREECAM_GRID
+        Grid::Sample(s);
+#endif
         Sample(s, Now());
         auto us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
         micros += us;

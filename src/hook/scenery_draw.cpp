@@ -1,6 +1,7 @@
 #ifdef FREECAM_DYNAMIC
 #include "hook/scenery_draw.h"
 #include "core/features/scenery_gate.h"
+#include "hook/grid_stream.h"
 #include <MinHook.h>
 
 namespace SceneryGate {
@@ -170,6 +171,9 @@ bool Attach(ID3D12Device* device) {
             return false;
         }
     }
+#ifdef FREECAM_GRID
+    if (gate.coverage.Enabled()) Grid::Attach();
+#endif
     gate.ready = true;
     LOG_INFO("dynamic.attach source=dx12 result=ready command_lists=%zu probes=4 expiry_ms=%llu", Capacity, Expiry);
     return true;
@@ -177,6 +181,9 @@ bool Attach(ID3D12Device* device) {
 
 void Detach() {
     gate.ready = false;
+#ifdef FREECAM_GRID
+    Grid::Detach();
+#endif
 
     gate.StopCamera();
     for (size_t i = std::size(callbacks); i; --i) {
