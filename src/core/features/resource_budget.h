@@ -25,13 +25,13 @@ struct Controller {
     std::atomic<bool> enabled{};
     std::atomic<uint64_t> decision{};
     uint64_t start{}, last{}, windows{}, changes{};
-    unsigned slow{}, frames{}, recovery{}, bad{}, percent{};
+    unsigned slow{}, slowMs{}, frames{}, recovery{}, bad{}, percent{};
     Level level=Unknown;
     void Configure(bool on) {
         enabled=false;
         decision=0;
         level=Unknown;
-        start=last=slow=frames=recovery=bad=percent=0;
+        start=last=slow=slowMs=frames=recovery=bad=percent=0;
         enabled=on;
         LOG_INFO("scenery.budget source=menu enabled=%d windows=%llu changes=%llu",int(on),windows,changes);
     }
@@ -56,19 +56,24 @@ struct Controller {
         // A suspension is not a long sequence of missed frames.
         if (!last || ms<last || ms-last>1500) {
             start=last=ms;
-            frames=slow=bad=recovery=0;
+            frames=slow=slowMs=bad=recovery=0;
             decision=0;
             level=Unknown;
             return;
         }
         ++frames;
-        slow+=ms-last>=40;
+        // Weight long stalls by elapsed time too. A single 300 ms stall
+        // amongst twelve on-time frames consumes most of a 500 ms window.
+        if (ms-last>=40) {
+            ++slow;
+            slowMs+=unsigned(ms-last);
+        }
         last=ms;
         if (ms-start<500) return;
         ++windows;
         const bool valid=local && local->limit && local->ageMs<=750;
         percent=valid?unsigned((std::min)(100.,100.*local->used/local->limit)):0;
-        bad=slow*4>=frames?(std::min)(bad+1,8u):0;
+        bad=(slow*4>=frames || slowMs*2>=ms-start)?(std::min)(bad+1,8u):0;
         const auto prior=level;
         // Throttle quickly. Wait for 3 seconds of headroom before restoring
         // each step, so a single tile crossing cannot oscillate the range.
@@ -76,15 +81,15 @@ struct Controller {
         else if (percent>=95 || bad>=6) level=Critical;
         else if (level==Unknown) level=percent>=85 ? Reduced : Normal;
         else if (level==Normal && (percent>=85 || bad>=2)) level=Reduced;
-        else if (level!=Normal && percent<(level==Critical?90u:78u) && slow*10<frames) {
+        else if (level!=Normal && percent<(level==Critical?90u:78u) && slow*10<frames && slowMs*4<ms-start) {
             if (++recovery>=6) level=level==Critical?Reduced:Normal;
         } else recovery=0;
         if (prior!=level) { ++changes; recovery=0; }
         decision=(ms<<2)|level;
         if (prior!=level || windows%20==1)
-            LOG_INFO("scenery.budget source=present window_ms=%llu frames=%u slow_40ms=%u available=%d used_pct=%u level=%u changes=%llu",
-                ms-start,frames,slow,int(valid),percent,unsigned(level),changes);
-        frames=slow=0;
+            LOG_INFO("scenery.budget source=present window_ms=%llu frames=%u slow_40ms=%u slow_ms=%u available=%d used_pct=%u level=%u changes=%llu",
+                ms-start,frames,slow,slowMs,int(valid),percent,unsigned(level),changes);
+        frames=slow=slowMs=0;
         start=ms;
     }
 };

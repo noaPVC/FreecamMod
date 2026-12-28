@@ -32,6 +32,7 @@ struct Counters {
     std::atomic<uint64_t> ticks{}, activeTicks{}, activeCalls{};
     std::atomic<int> dx{},dz{};
     std::atomic<unsigned> planStatus{};
+    std::atomic<uint64_t> lastStop{}, stops{};
     std::atomic<uint64_t> budgetStops{},added{},retired{},comparisons{};
 } stats;
 enum Reason : unsigned { Idle, Interior, Outside, Waiting, Ready, Centered, Shifting, Invalid, Capacity };
@@ -81,8 +82,31 @@ struct Session {
     }
 };
 thread_local Session local;
-void ResetArm(unsigned why) {
-    stats.armed=false;
+enum class StopCause : unsigned {
+    None, Manual, Freecam, Field, Budget, Drift, Inventory, Projection, Pins, SampleGap, GridGap
+};
+const char* StopLabel(uint64_t packed) {
+    switch (StopCause(packed & 255)) {
+    case StopCause::Manual: return "menu";
+    case StopCause::Freecam: return "freecam";
+    case StopCause::Field: return "map or range";
+    case StopCause::Budget: return "budget";
+    case StopCause::Drift: return "movement";
+    case StopCause::Inventory: return "inventory";
+    case StopCause::Projection: return "projection";
+    case StopCause::Pins: return "player tiles";
+    case StopCause::SampleGap: return "camera timeout";
+    case StopCause::GridGap: return "grid timeout";
+    default: return "none";
+    }
+}
+void ResetArm(unsigned why,StopCause cause,uint64_t age=0) {
+    // Preserve the first failure through subsequent native probes. Never
+    // restart streaming automatically after a gap or a map transition.
+    if (stats.armed.exchange(false)) {
+        stats.lastStop=(age<<8)|unsigned(cause);
+        ++stats.stops;
+    }
     stats.lastReady=0;
     stats.reason=why;
     ++stats.epoch;
@@ -202,7 +226,7 @@ bool Select(uintptr_t address, const Point* pos, uint8_t valid, const Requests* 
     const bool armed=stats.armed;
     if (armed && SceneryBudget::control.BlockStream()) {
         ++stats.budgetStops;
-        ResetArm(Waiting);
+        ResetArm(Waiting,StopCause::Budget);
         return false;
     }
     const bool probe=local.previousTarget!=f.camera || now>=local.nextProbe;
@@ -211,7 +235,8 @@ bool Select(uintptr_t address, const Point* pos, uint8_t valid, const Requests* 
         if (!armed) return false;
         ++stats.drift;
         ++stats.rejected;
-        ResetArm(Invalid);
+        const bool stale=guard.last && !Fresh(guard.last,now);
+        ResetArm(Invalid,stale?StopCause::GridGap:StopCause::Drift,stale?now-guard.last:0);
         return false;
     }
     if (f.camera==f.player && !probe) return false;
@@ -235,7 +260,7 @@ bool Select(uintptr_t address, const Point* pos, uint8_t valid, const Requests* 
     }
     if (issue) {
         ++stats.planErrors;
-        if (armed) { ++stats.rejected; ResetArm(Capacity); }
+        if (armed) { ++stats.rejected; ResetArm(Capacity,StopCause::Inventory); }
         return false;
     }
     stats.walked+=h.count;
@@ -282,7 +307,7 @@ XZ* Resolve(void* meta,XZ* result,const Point* pos,XZ* original) {
         !Read(owner+0x64,scale) || !Near(scale,{256,256},.01f) ||
         !Read(uintptr_t(pos),source) || !Eligible(f,now) || original!=result) {
         ++stats.rejected;
-        ResetArm(Invalid);
+        ResetArm(Invalid,StopCause::Projection);
         return original;
     }
     Point camera=source;
@@ -293,7 +318,7 @@ XZ* Resolve(void* meta,XZ* result,const Point* pos,XZ* original) {
     const bool armed=stats.armed;
     if (!guard.Observe(f,now,{source.x,source.z},*result,target)) {
         if (!guard.observations) ++stats.mismatch;
-        if (armed) { ++stats.rejected; ResetArm(Invalid); }
+        if (armed) { ++stats.rejected; ResetArm(Invalid,StopCause::Projection); }
         else stats.reason=Waiting;
         return original;
     }
@@ -302,7 +327,7 @@ XZ* Resolve(void* meta,XZ* result,const Point* pos,XZ* original) {
     if (t.changed && armed && f.camera!=f.player) {
         if (SceneryBudget::control.BlockStream()) {
             ++stats.budgetStops;
-            ResetArm(Waiting);
+            ResetArm(Waiting,StopCause::Budget);
             return original;
         }
         Requests kept{};
@@ -310,7 +335,7 @@ XZ* Resolve(void* meta,XZ* result,const Point* pos,XZ* original) {
             !stats.armed || t.epoch!=stats.epoch) {
             ++stats.pinErrors;
             ++stats.rejected;
-            ResetArm(Invalid);
+            ResetArm(Invalid,StopCause::Pins);
         } else {
             // Only the native search's two-float output is redirected. Original
             // world position, vertical tests, current map and actors stay intact.
@@ -342,6 +367,9 @@ void Report(const char* source) {
         source,stats.dx.load(),stats.dz.load(),stats.probes.load(),stats.hits.load(),stats.walks.load(),stats.walked.load(),
         stats.planStatus.load(),stats.planErrors.load(),stats.pinErrors.load(),stats.mismatch.load(),stats.drift.load(),
         active,active?stats.activeTicks.load()*us/active:0.);
+    const auto stop=stats.lastStop.load();
+    LOG_INFO("grid.stop source=%s total=%llu last=\"%s\" age_ms=%llu limit_ms=200",
+        source,stats.stops.load(),StopLabel(stop),stop>>8);
     LOG_INFO("grid.inventory source=%s comparisons=%llu entered=%llu left=%llu budget_stops=%llu",
         source,stats.comparisons.load(),stats.added.load(),stats.retired.load(),stats.budgetStops.load());
     LOG_INFO("grid.stats source=%s area=%u state=%u armed=%d prepare=%llu project=%llu m60=%u/%u/%u/%u m61=%u/%u/%u/%u eligible=%llu shifted=%llu pins=%u tracked_target=%u rejected=%llu failed=%u dropped=%llu prepare_mean_us=%.2f peak_us=%llu",
@@ -371,7 +399,9 @@ void Sample(const Flight::Observation& s) {
     const bool field=Eligible(f,now);
     if (!stats.lastSample.load() || f.player!=snapshot.player || !Fresh(snapshot.ms,now) || field!=Eligible(snapshot,snapshot.ms) ||
         (!field && stats.armed)) {
-        ResetArm(field ? Waiting : f.player && (f.player>>24)<60 ? Interior : Outside);
+        const bool stale=snapshot.ms && !Fresh(snapshot.ms,now);
+        ResetArm(field ? Waiting : f.player && (f.player>>24)<60 ? Interior : Outside,
+                 stale?StopCause::SampleGap:StopCause::Field,stale?now-snapshot.ms:0);
     }
     snapshot=f;
     stats.area=f.player>>24;
@@ -380,7 +410,7 @@ void Sample(const Flight::Observation& s) {
 }
 void Stop() {
     Fog::Stop();
-    ResetArm(Idle);
+    ResetArm(Idle,StopCause::Freecam);
     stats.area=0;
     stats.lastSample=0;
 }
@@ -390,7 +420,8 @@ void Pump() {
     const auto now=GetTickCount64();
     const auto sample=stats.lastSample.load(),ready=stats.lastReady.load();
     const auto checked=GetTickCount64();
-    if (stats.armed && (!Fresh(sample,checked) || !Fresh(ready,checked))) ResetArm(Waiting);
+    if (stats.armed && !Fresh(sample,checked)) ResetArm(Waiting,StopCause::SampleGap,checked-sample);
+    else if (stats.armed && !Fresh(ready,checked)) ResetArm(Waiting,StopCause::GridGap,checked-ready);
     static uint64_t next{};
     static unsigned previous=~0u;
     const unsigned state=State()+16*stats.armed.load()+32*stats.area.load()+
@@ -444,11 +475,16 @@ void Panel() {
     ImGui::BeginDisabled(!on && (State()!=Ready || blocked));
     if (ImGui::Checkbox("Stream around camera (test)",&on)) {
         if (on && State()==Ready) stats.armed=true;
-        else ResetArm(Waiting);
+        else ResetArm(Waiting,StopCause::Manual);
         Report("menu");
     }
     ImGui::EndDisabled();
     ImHelpers::Tooltip("Stationary player only. 768 m horizontal limit. Disable before moving. Field maps only.");
+    const auto stop=stats.lastStop.load();
+    if (!on && stop && (stop&255)>unsigned(StopCause::Freecam)) {
+        if (stop>>8) ImGui::TextWrapped("Streaming stopped: %s (%llu ms).",StopLabel(stop),stop>>8);
+        else ImGui::TextWrapped("Streaming stopped: %s.",StopLabel(stop));
+    }
     if (on && State()==Shifting) ImGui::TextWrapped("Player tiles protected   %u    Camera tile tracked   %s",
         stats.protectedCount.load(),stats.targetTracked.load()?"yes":"no");
 }

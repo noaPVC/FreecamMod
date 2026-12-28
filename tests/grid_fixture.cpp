@@ -115,7 +115,23 @@ int Fixture() {
     obs.cameraTile=Flight::Block{60,49,48,0};
     tick();
     EXPECT(!replaced && !stats.armed && stats.budgetStops==1 && output.x==48.5f);
+    EXPECT(std::string_view(StopLabel(stats.lastStop))=="budget");
     budget.Configure(false);
+    for(int i=0;i<32;++i) tick();
+    EXPECT(State()==Ready);
+    stats.armed=true;
+    snapshot.ms=GetTickCount64()-307;
+    tick();
+    EXPECT(!replaced && !stats.armed && (stats.lastStop.load()>>8)>=307);
+    for(int i=0;i<32;++i) tick();
+    EXPECT(!stats.armed && State()==Ready && std::string_view(StopLabel(stats.lastStop))=="camera timeout");
+    Report("stalled");
+    Logger::Drain();
+    bool evidence=false;
+    for (auto& line:Logger::GetLogLines())
+        evidence|=line.find("grid.stop source=stalled")!=std::string::npos &&
+                  line.find("camera timeout")!=std::string::npos;
+    EXPECT(evidence);
     uint32_t invalid{};
     EXPECT(!Read(uintptr_t(1),invalid) && !Read(UINTPTR_MAX,invalid));
     EXPECT(!Read(uintptr_t(0x00007fffffffffff),invalid));

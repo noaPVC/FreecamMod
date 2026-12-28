@@ -160,12 +160,25 @@ void AutoCamera() {
     CHECK(c.Read(ms+1600)==SceneryBudget::Unknown);
     c.Observe(ms+=500,std::nullopt);
     CHECK(c.Read(ms)==SceneryBudget::Unknown);
+    c.Configure(true);
+    frames(26,20,60);
+    for (int i=0;i<6;++i) {
+        frames(12,17,18);
+        frames(1,307,18);
+        if (i==0) CHECK(c.Read(ms)==SceneryBudget::Normal);
+        if (i==1) CHECK(c.Read(ms)==SceneryBudget::Reduced);
+    }
+    CHECK(c.Read(ms)==SceneryBudget::Critical);
+    frames(150,20,18);
+    CHECK(c.Read(ms)==SceneryBudget::Reduced);
+    frames(1,1600,18);
+    CHECK(c.Read(ms)==SceneryBudget::Unknown && !c.slowMs);
     c.Configure(false);
     CHECK(!c.BlockStream());
     gate.Report("auto-fixture");
     Logger::Drain();
     auto log=Logger::GetLogLines();
-    for(auto marker:{"scenery.budget source=present","coverage.work source=auto-fixture"})
+    for(auto marker:{"scenery.budget source=present","slow_ms=307","coverage.work source=auto-fixture"})
         CHECK(std::any_of(log.begin(),log.end(),[&](auto& line){return line.find(marker)!=std::string::npos;}));
     CHECK(std::any_of(log.begin(),log.end(),[](auto& line){return line.find("coverage.state source=auto-fixture")!=std::string::npos;}));
 }
