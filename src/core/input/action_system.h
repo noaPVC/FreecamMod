@@ -91,7 +91,7 @@ public:
 		using enum ActionType;
 		input.BindCommands(*GetAction(ToggleFreeze), *GetAction(CycleFreezeTarget),
 			*GetAction(ResetSettings), *GetAction(ResetRoll), rollIssue, cycleIssue,
-			&*GetAction(MarkVisibility), markIssue, &*GetAction(ToggleMenu));
+			&*GetAction(MarkVisibility), markIssue, &*GetAction(ToggleMenu), &*GetAction(Toggle));
 	}
 
 	const std::optional<Action>& GetAction(ActionType type) const {

@@ -41,6 +41,47 @@ void Run(const char* config) {
     fs::copy_file(config, menu->cfg.GetConfigDirPath() / "config.ini", fs::copy_options::overwrite_existing);
     menu->cfg.Reload();
     menu->input.SetWindowFocused(true);
+    // A complete key tap can arrive between two camera updates. The
+    // normal end-of-Present reset must not eat it or double-fire it.
+    auto cameraTap=[&] {
+        menu->input.UpdateKey(VK_F1,true);
+        menu->input.UpdateKey(VK_F1,true,true);
+        menu->input.UpdateKey(VK_F1,false);
+        menu->input.Reset();
+    };
+    cameraTap();
+    CHECK(menu->input.TakeCameraToggles()==1);
+    CHECK(!menu->input.TakeCameraToggles());
+    cameraTap();
+    cameraTap();
+    CHECK(menu->input.TakeCameraToggles()==2);
+    cameraTap();
+    CHECK(!menu->input.TakeCameraToggles(GetTickCount64()+751));
+    cameraTap();
+    menu->input.SetWindowFocused(false);
+    menu->input.SetWindowFocused(true);
+    CHECK(!menu->input.TakeCameraToggles());
+    menu->input.SetEditing(true);
+    cameraTap();
+    menu->input.SetEditing(false);
+    CHECK(!menu->input.TakeCameraToggles());
+    menu->input.SetCameraEnabled(true);
+    cameraTap();
+    CHECK(menu->input.TakeCameraToggles()==1);
+    cameraTap();
+    menu->input.SetCameraEnabled(false);
+    CHECK(!menu->input.TakeCameraToggles());
+    cameraTap();
+    menu->actions.BindAction({ActionType::Toggle,{VK_CONTROL,VK_F1}});
+    menu->actions.PublishCommands(nullptr,nullptr,nullptr);
+    CHECK(!menu->input.TakeCameraToggles());
+    cameraTap();
+    CHECK(!menu->input.TakeCameraToggles());
+    menu->input.UpdateKey(VK_CONTROL,true);
+    cameraTap();
+    menu->input.UpdateKey(VK_CONTROL,false);
+    CHECK(menu->input.TakeCameraToggles()==1);
+    menu->cfg.Reload();
     int initialized = 0, frames = 0;
     bool plain=false,notice=false;
     Overlay::SetImGuiInitCallback([&] {
@@ -199,6 +240,9 @@ void Run(const char* config) {
     CHECK(value(" empty=")>=180 && value(" probe_only=")==1);
     CHECK(value(" frames=")==value(" empty=")+value(" ui=")+value(" probe_only="));
     std::cout << *retired << '\n';
+    for (auto reason:{"expired","focus_lost","camera_changed","rebind"})
+        CHECK(occurrences((std::string("camera.toggle source=key outcome=discarded reason=")+reason).c_str())>=1);
+    CHECK(occurrences("camera.toggle source=key outcome=ignored reason=editing")==1);
     CHECK(occurrences("Menu/Navigation") > 0);
 #ifdef FREECAM_DYNAMIC
     CHECK(occurrences("panel=Features/CameraScenery") > 0);

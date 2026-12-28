@@ -202,11 +202,12 @@ bool Input::CommandBinding::Set(const Action& action) {
 
 void Input::BindCommands(const Action& freeze, const Action& cycle, const Action& reset, const Action& roll,
                          const char* rollIssue, const char* cycleIssue, const Action* mark, const char* markIssue,
-                         const Action* menu) {
+                         const Action* menu, const Action* toggle) {
     std::lock_guard guard(commandMutex);
     if (keyboardDisabled != disableKeyboard) {
         keyboardDisabled = disableKeyboard;
         menuToggles = 0;
+        ClearCameraToggles("keyboard_changed");
         DiscardCommands("keyboard_disabled");
     }
     bool changed = freezeKey.Set(freeze);
@@ -219,6 +220,10 @@ void Input::BindCommands(const Action& freeze, const Action& cycle, const Action
     if (mark) markKey.Set(*mark);
     else markKey = {};
     markConflict = markIssue;
+    if (!toggle || toggleKey.Set(*toggle)) {
+        if (!toggle) toggleKey={};
+        ClearCameraToggles("rebind");
+    }
     if (!menu || menuKey.Set(*menu)) {
         if (!menu) menuKey = {};
         menuToggles = 0;
@@ -227,14 +232,20 @@ void Input::BindCommands(const Action& freeze, const Action& cycle, const Action
 
 void Input::SetCameraEnabled(bool enabled) {
     std::lock_guard guard(commandMutex);
-    if (cameraEnabled.exchange(enabled) != enabled) padReset = true;
+    if (cameraEnabled.exchange(enabled) != enabled) {
+        padReset = true;
+        ClearCameraToggles("camera_changed");
+    }
     if (!enabled) DiscardCommands("freecam_off");
 }
 
 void Input::SetEditing(bool active) {
     std::lock_guard guard(commandMutex);
     if (editing.exchange(active) != active) padReset = true;
-    if (active) DiscardCommands("editing");
+    if (active) {
+        ClearCameraToggles("editing");
+        DiscardCommands("editing");
+    }
 }
 
 bool Input::CommandBinding::Matches(const Input& input, int trigger) const {
@@ -282,6 +293,16 @@ void Input::UpdateKey(int key, bool down, bool repeat) {
         if (keyboardDisabled) LOG_INFO("ui.menu source=shortcut outcome=ignored reason=keyboard_disabled");
         else ++menuToggles;
     }
+    if (toggleKey.Matches(*this,key)) {
+        if (keyboardDisabled || editing)
+            LOG_INFO("camera.toggle source=key outcome=ignored reason=%s",keyboardDisabled?"keyboard_disabled":"editing");
+        else {
+            const auto now=GetTickCount64();
+            if (cameraToggles && now-toggleStamp>750) ClearCameraToggles("expired");
+            toggleStamp=now;
+            ++cameraToggles;
+        }
+    }
     if (markKey.Matches(*this, key)) CaptureCommand(ActionType::MarkVisibility, markConflict);
     const bool cycle = cycleKey.Matches(*this, key);
     if (cycle) CaptureCommand(ActionType::CycleFreezeTarget, cycleConflict);
@@ -289,6 +310,20 @@ void Input::UpdateKey(int key, bool down, bool repeat) {
     // A conflicting roll chord must never fall through to full reset.
     if (rollKey.Matches(*this, key)) CaptureCommand(ActionType::ResetRoll, rollConflict);
     else if (resetKey.Matches(*this, key)) CaptureCommand(ActionType::ResetSettings);
+}
+
+void Input::ClearCameraToggles(const char* reason) {
+    if (const auto taps=cameraToggles.exchange(0))
+        LOG_INFO("camera.toggle source=key outcome=discarded reason=%s taps=%u",reason,taps);
+}
+
+unsigned Input::TakeCameraToggles(uint64_t now) {
+    if (!cameraToggles) return 0;
+    std::unique_lock guard(commandMutex,std::try_to_lock);
+    if (!guard || now<toggleStamp) return 0;
+    // Do not activate a stale shortcut after loading or a long stall.
+    if (now-toggleStamp>750) ClearCameraToggles("expired");
+    return cameraToggles.exchange(0);
 }
 
 Input::Commands Input::PollCameraCommands() {
@@ -311,6 +346,7 @@ void Input::SetWindowFocused(bool focused) {
     if (!focused) {
         if (const auto count = menuToggles.exchange(0))
             LOG_INFO("ui.menu source=focus outcome=discarded taps=%u", count);
+        ClearCameraToggles("focus_lost");
         DiscardCommands("focus_lost");
         Reset();
         for (KeyState& key : keyStates) key.down = false;

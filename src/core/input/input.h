@@ -66,7 +66,8 @@ public:
     using Commands = FixedVec<ActionType, 16>;
     void BindCommands(const Action& freeze, const Action& cycle, const Action& reset, const Action& roll,
                       const char* rollIssue, const char* cycleIssue, const Action* mark = nullptr,
-                      const char* markIssue = nullptr, const Action* menu = nullptr);
+                      const char* markIssue = nullptr, const Action* menu = nullptr, const Action* toggle = nullptr);
+    unsigned TakeCameraToggles(uint64_t now = GetTickCount64());
     unsigned TakeMenuToggles() { return menuToggles.exchange(0); }
     void AttachFlightTrace(FlightTrace& trace) { flightTrace = &trace; }
     void SetCameraEnabled(bool enabled);
@@ -108,7 +109,11 @@ private:
         bool Matches(const Input& input, int trigger) const;
         bool Set(const Action& action);
     };
-    CommandBinding freezeKey, cycleKey, rollKey, resetKey, markKey, menuKey;
+    CommandBinding freezeKey, cycleKey, rollKey, resetKey, markKey, menuKey, toggleKey;
+    // The camera loop may run before or after Present clears transient input.
+    std::atomic<unsigned> cameraToggles{};
+    uint64_t toggleStamp{};
+    void ClearCameraToggles(const char* reason);
     std::atomic<unsigned> menuToggles{};
     FlightTrace* flightTrace = nullptr;
     const char* markConflict = nullptr;

@@ -368,6 +368,10 @@ Build a separate layer with -CloseFade Player for a single camera fade row (100)
 
 On a Forbidden Lands West replay a 307 ms gap was enough to lose the 200 ms freshness check. Budget headroom alone cannot exclude stalls. The guard counts elapsed time spent in intervals of 40 ms or more as well as their frequency. Half a window spent in long intervals counts as a bad window. Check scenery.budget slow_ms, grid.stop total, last and age_ms. The last cause persists across native probes until another stop. The panel reports unexpected stops while unarmed. Re-enable only after a stable grid and normal frame timing. Test with the grid fixture and verify the stop message fits at high DPI. A tracked tile is an inventory entry, not proof of visible geometry.
 
+### Short camera toggle taps
+
+A complete press and release of the configured Toggle shortcut (default F1) survives Present, even when the camera is off. Only a fresh key down counts. Hold modifiers before tapping the trigger. Even numbers of taps cancel within one camera update. Derive the result from camera.toggle applied, unchanged or cancelled. A focus change, editing, rebind, keyboard disable, another camera transition or a delay over 750 ms discards pending input. The original teleport command remains separate. The overlay-startup fixture covers short taps, repeat, double tap, focus, editing, rebinding and expiry. Verify activation and deactivation on the laptop in a safe offline location. The OS or function row can still intercept keys before they reach the game.
+
 ### Hidden overlay performance
 
 An empty interface now skips command allocator and list resets, target transitions, queue submission and fence signalling. Input, hotkeys, trace pairing, budget and effect updates still run on Present. A pending texture update, notification or timeline window still needs rendering. Center readback can submit its copy without drawing the UI. The ImGui upload ring and swap-chain allocators have separate fence ownership because they no longer advance together.

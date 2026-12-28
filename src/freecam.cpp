@@ -132,8 +132,12 @@ void Freecam::ProcessInput(GameData::GameRend* gameRend, float deltaTime) {
     const float scrollDelta = input.GetScrollDelta();
     freeCamera.UpdateMovementLockKey(IsPressed(ToggleMovementLock), gui.IsEditing());
 
-    if (IsJustPressed(Toggle)) {
-        ToggleFreecam(gameRend);
+    if (const auto taps=input.TakeCameraToggles()) {
+        const bool before=freeCamera.IsEnabled();
+        if (taps&1u) ToggleFreecam(gameRend);
+        LOG_INFO("camera.toggle source=key outcome=%s taps=%u enabled=%d",
+            !(taps&1u)?"cancelled":before!=freeCamera.IsEnabled()?"applied":"unchanged",
+            taps,int(freeCamera.IsEnabled()));
     }
 
     // TeleportToCamera
