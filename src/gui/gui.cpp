@@ -5,17 +5,17 @@
 #include "imgui_internal.h"
 
 #include "core/events.h"
+#include "gui/overlay.h"
 #include "core/config/config.h"
 #include "gui/notification_popup.h"
 #include "hook/hook_manager.h"
   
 void GUI::Initialize() {
     is_visible = showMenuOnStartup;
-    is_cursor_visible = showMenuOnStartup;
+    LOG_INFO("ui.menu source=startup visible=%d", int(is_visible));
 
     static std::string iniPath = (cfg.GetConfigDirPath() / "imgui.ini").string();
     ImGui::GetIO().IniFilename = iniPath.c_str();
-    LOG_INFO("Path to imgui.ini: %s", iniPath.c_str());
 
     SubscribeEvents();
     InitializeStyle();
@@ -36,7 +36,8 @@ void GUI::Update() {
         old_should_block = should_block_actions;
     }
 
-    if (actionMgr.IsJustPressed(ActionType::ToggleMenu)) {
+    const unsigned taps = input.TakeMenuToggles();
+    if (taps & 1u) {
         is_visible = !is_visible;
 
         if (is_visible) {
@@ -45,6 +46,7 @@ void GUI::Update() {
 
         HandleCursorVisibility();
     }
+    if (taps) LOG_INFO("ui.menu source=shortcut visible=%d taps=%u", int(is_visible), taps);
 }
 
 void GUI::Render() {
@@ -52,24 +54,34 @@ void GUI::Render() {
 
     IConVar::anyChangeByUi = false;
 
-    if (enableNotifications) {
-        NotificationPopUp::Render();
+    // Transfer only a small value from the camera thread. Format on the UI thread.
+    const auto freeze = freeCamera.TakeFreezeNotice();
+    if (freeze.pending && enableNotifications && notifyFreeze) {
+        NotificationPopUp::Notify("Freeze", NotificationPopUp::FreezeMessage(
+            freeze, cfg.GetKeybindString(ActionType::ToggleFreeze)));
     }
+    NotificationPopUp::Render(enableNotifications, notifyFreeze && freeCamera.IsEnabled());
 
-    if (!is_visible) return;
+    if (!is_visible) {
+        if (editing.exchange(false)) input.SetEditing(false);
+        return;
+    }
 
     SetupDockspace();
     timeline_window.Render();
     menu_window.Render();
+    const bool active = ImGui::GetIO().WantTextInput || ImGui::IsAnyItemActive();
+    if (editing.exchange(active) != active) input.SetEditing(active);
 
     bool new_visible = menu_window.IsVisible() || timeline_window.IsVisible();
     if (is_visible != new_visible) {
         is_visible = new_visible;
+        LOG_INFO("ui.menu source=close visible=%d", int(is_visible));
         HandleCursorVisibility();
     }
 
     if (IConVar::anyChangeByUi)
-        cfg.Reload();
+        cfg.Reload("menu");
 }
 
 void GUI::HandleCursorVisibility(bool draw_cursor_if_is_visible) {
@@ -86,10 +98,8 @@ void GUI::HandleCursorVisibility(bool draw_cursor_if_is_visible) {
 }
 
 BOOL WINAPI GUI::hkSetCursorPos(int X, int Y) {
-    if (instance && !instance->is_cursor_visible) {
-        return origSetCursorPos(X, Y);
-    }
-    return TRUE;
+    if (instance && instance->is_cursor_visible && Overlay::IsInitialized()) return TRUE;
+    return origSetCursorPos(X, Y);
 }
 
 bool GUI::RegisterHooks(HookManager& hookManager) {
@@ -103,7 +113,7 @@ bool GUI::RegisterHooks(HookManager& hookManager) {
 void GUI::OnDpiChange() {
     float newScale = ImGui_ImplWin32_GetDpiScaleForMonitor(::MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
 
-    LOG_INFO("DPI changed. New scale = %d", newScale);
+    LOG_INFO("ui.dpi scale=%.2f", newScale);
 
     ImGuiStyle& style = ImGui::GetStyle();
     style = baseStyle;

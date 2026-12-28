@@ -12,6 +12,9 @@
 #include "core/game_data_manager.h"
 #include "gui/notification_popup.h"
 #include "gui/helpers.h"
+#include "gui/visibility_controls.h"
+#include "gui/capture/capture_panel.h"
+#include "gui/director_controls.h"
 #include "hook/hook_manager.h"
 
 namespace Layout {
@@ -41,9 +44,14 @@ namespace ImGui {
 void MenuWindow::Render() {
     if (!is_visible) return;
 
-    ImGui::SetNextWindowSize(ImVec2(420, 360), ImGuiCond_FirstUseEver);
+    const auto viewport = ImGui::GetMainViewport()->WorkSize;
+    const float scale = ImGui::GetStyle().FontScaleDpi;
+    ImGui::SetNextWindowSize({std::min(viewport.x,480*scale),std::min(viewport.y,520*scale)}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints({std::min(viewport.x,320*scale),std::min(viewport.y,240*scale)},viewport);
     ImGui::Begin(std::format("Freecam {}", MOD_VERSION).c_str(), &is_visible, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    if (ImGui::BeginTabBar("##tabs")) {
+    static ImHelpers::LayoutLog layout;
+    layout.Observe("Menu/Navigation", 320*scale);
+    if (ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
         infoTab.Render();
         featuresTab.Render();
         sequencerTab.Render();
@@ -153,8 +161,12 @@ void MenuWindow::InfoTab::Render() {
             ImGui::Text(isFreecamEnabled ? "Freecam active" : "Freecam inactive");
             ImGui::PopStyleColor();
 
-            Layout::RightAlignNext(Layout::BUTTON_WIDTH);
-            if (ImGui::Button("Toggle Freecam", ImVec2(Layout::BUTTON_WIDTH, 0.0f)))
+            const float toggleWidth = ImGui::CalcTextSize("Toggle Freecam").x + 2 * ImGui::GetStyle().FramePadding.x;
+            static ImHelpers::LayoutLog layout;
+            layout.Observe("Info/ToggleFreecam",toggleWidth);
+            if (ImGui::GetWindowContentRegionMax().x > ImGui::GetItemRectSize().x + toggleWidth + 2*ImGui::GetStyle().ItemSpacing.x)
+                Layout::RightAlignNext(toggleWidth);
+            if (ImGui::Button("Toggle Freecam", ImVec2(toggleWidth, 0.0f)))
                 freeCamera.Toggle();
         }
 
@@ -191,6 +203,12 @@ void MenuWindow::InfoTab::Render() {
         ImGui::InputFloat("Yaw", &yaw, 0.0f, 0.0f, "%.2f°");
         ImGui::InputFloat("Roll", &roll, 0.0f, 0.0f, "%.2f°");
         ImGui::EndDisabled();
+        static ImHelpers::LayoutLog rollLayout;
+        rollLayout.Observe("Info/ResetRoll", ImGui::CalcTextSize("Reset roll only [CTRL + R]").x);
+        if (const char* issue = cfg.ResetRollConflict())
+            ImGui::TextWrapped("Roll reset disabled (%s)", issue);
+        else
+            ImGui::TextWrapped("Reset roll only [%s]", cfg.GetKeybindString(ActionType::ResetRoll).c_str());
 
         ImGui::PopItemWidth();
         ImGui::EndScrollableArea();
@@ -256,7 +274,7 @@ void MenuWindow::FeaturesTab::RenderFrameStepper() {
         ImGui::BeginDisabled(!freeCamera.IsEnabled());
         bool canStopStepping = framesToStep && step >= MIN_FRAMES_TO_STOP_STEPPING;
         if (ImGui::Button(canStopStepping ? "Stop stepping" : "Step frames", ImVec2(Layout::SMALL_BUTTON_WIDTH, 0.0f))) {
-            canStopStepping ? frameStepper.Reset() : frameStepper.StepFrames();
+            canStopStepping ? freeCamera.CancelSteps() : freeCamera.StepFrames();
         }
 		ImHelpers::TooltipWithShortcut("Step frames forward.", std::format("{}", cfg.GetKeybindString(ActionType::StepFrames).c_str()).c_str());
         ImGui::EndDisabled();
@@ -278,7 +296,7 @@ void MenuWindow::FeaturesTab::RenderCycleWeatherTime() {
         bool isAvailable = !isFreecamOnly || (isFreecamOnly && freeCamera.IsEnabled());
         ImGui::BeginDisabled(!isAvailable);
         if (ImGui::Button(cave.IsCycleWeatherTime() ? "Stop Cycling" : "Cycle", ImVec2(Layout::SMALL_BUTTON_WIDTH, 0.0f))) {
-            cave.ToggleCycleWeatherTime();
+            cave.ToggleCycleWeatherTime("menu");
             NotificationPopUp::Notify("Info", cave.IsCycleWeatherTime() ? "Started cycling" : "Stoped cycling");
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -294,9 +312,11 @@ void MenuWindow::FeaturesTab::RenderCycleWeatherTime() {
         }
         ImGui::EndDisabled();
 
-        auto* cycleSpeed = cave.GetCycleSpeedPtr();
-        if (cycleSpeed) {
-            ImGui::DragInt("Cycle speed", cycleSpeed, 1000);
+        auto day = cave.ObserveDay();
+        if (day.available) {
+            if (ImGui::DragInt("Cycle speed", &day.step, 1000)) cave.SetCycleSpeed(day.step);
+            if (ImGui::IsItemDeactivatedAfterEdit())
+                LOG_INFO("lighting.speed source=menu step_raw=%d", day.step);
         }
         ImGui::PopItemWidth();
         ImGui::Spacing();
@@ -363,7 +383,7 @@ void MenuWindow::FeaturesTab::RenderPathRecorder() {
             //ImGui::SameLine();
 
             if (ImGui::Button(pathRecorder.IsRecording() ? "Stop Recording" : "Start Recording", ImVec2(Layout::BUTTON_WIDTH, 0.0f))) {
-                pathRecorder.IsRecording() ? pathRecorder.EndRecord() : pathRecorder.StartRecord();
+                pathRecorder.IsRecording() ? pathRecorder.EndRecord("menu") : pathRecorder.StartRecord("menu");
             }
 			ImHelpers::TooltipWithShortcut("Start/stop recording camera path.", std::format("{}", cfg.GetKeybindString(ActionType::StartEndRecording).c_str()).c_str());
 
@@ -376,7 +396,7 @@ void MenuWindow::FeaturesTab::RenderPathRecorder() {
 
             ImGui::BeginDisabled(framesRecorded < 1);
             if (ImGui::Button(pathRecorder.IsPlaying() ? "Stop Playing" : "Start Playing", ImVec2(Layout::BUTTON_WIDTH, 0.0f))) {
-                pathRecorder.IsPlaying() ? pathRecorder.EndPlay() : pathRecorder.StartPlay();
+                pathRecorder.IsPlaying() ? pathRecorder.EndPlay("menu") : pathRecorder.StartPlay("menu");
             }
 			ImHelpers::TooltipWithShortcut("Start/stop playing recorded camera path.", std::format("{}", cfg.GetKeybindString(ActionType::StartEndPlayingRecording).c_str()).c_str());
             ImGui::EndDisabled();
@@ -388,10 +408,93 @@ void MenuWindow::FeaturesTab::RenderPathRecorder() {
     }
 }
 
+void MenuWindow::FeaturesTab::RenderFlightTrace() {
+    if (!ImGui::CollapsingHeader("Flight trace")) return;
+    static ImHelpers::LayoutLog layout;
+    layout.Observe("Features/FlightTrace", ImGui::GetFontSize() * 18);
+    ImGui::TextWrapped("Select a marker type below. Stop and export before replacing the current trace.");
+    auto& trace = freeCamera.GetFlightTrace();
+    const auto view = trace.GetSnapshot();
+    static bool measure = false;
+    if (!view.capturing && !view.exporting) ImHelpers::CenterControl(measure);
+    ImGui::BeginDisabled(view.exporting || (!view.capturing && !freeCamera.IsEnabled()));
+    if (view.capturing) {
+        if (ImGui::Button("Stop trace")) trace.Stop();
+    } else {
+        if (ImGui::Button(view.count ? "Start new trace" : "Start trace")) trace.Start(measure);
+        ImHelpers::Tooltip("Requires freecam. A new trace replaces the previous in-memory capture.");
+    }
+    ImGui::EndDisabled();
+    if (ImGui::GetContentRegionAvail().x > ImGui::GetFontSize() * 16) ImGui::SameLine();
+    ImGui::BeginDisabled(!view.count || view.capturing || view.exporting);
+    if (ImGui::Button("Export CSV")) trace.RequestExport();
+    ImHelpers::Tooltip("Save a new flight-####.csv in the Freecam config folder.");
+    ImGui::EndDisabled();
+
+    const char* status = view.capturing ? "Recording" : view.count == FlightTrace::Capacity ? "Full" : "Stopped";
+    ImGui::Text("%s  %zu / %zu   Dropped %zu", status, view.count, FlightTrace::Capacity, view.dropped);
+    if (view.exporting) ImGui::TextDisabled("Exporting...");
+    if (!view.message.empty()) ImGui::TextWrapped("%s", view.message.c_str());
+    ImHelpers::VisibilityControls(trace, view, cfg.GetKeybindString(ActionType::MarkVisibility).c_str(), cfg.MarkConflict());
+    if (!view.count) return;
+    const auto& s = view.last;
+    auto position = [](const char* label, const std::optional<float3>& p) {
+        if (p) ImGui::Text("%s  %.2f  %.2f  %.2f", label, p->x, p->y, p->z);
+        else ImGui::TextDisabled("%s  unavailable", label);
+    };
+    position("Camera (Havok m)", s.camera);
+    position("Player (Havok m)", s.player);
+    position("Forward", s.forward);
+    position("Up", s.up);
+    if (s.fovRadians) ImGui::Text("FOV %.4f rad", *s.fovRadians);
+    else ImGui::TextDisabled("FOV unavailable");
+    if (ImGui::GetContentRegionAvail().x > ImGui::GetFontSize() * 20) ImGui::SameLine();
+    if (s.farPlane) ImGui::Text("Far plane %.1f", *s.farPlane);
+    else ImGui::TextDisabled("Far plane unavailable");
+    const auto& f = s.flags;
+    ImGui::Text("Lock %d   Frozen: game %d  player %d  entities %d",
+        f.locked, f.gameFrozen, f.playerFrozen, f.entitiesFrozen);
+    ImGui::Text("Timeline %d   Record %d   Replay %d   Slots %d",
+        f.timeline, f.recording, f.replay, f.interpolating);
+}
+
 void MenuWindow::FeaturesTab::Render() {
     if (ImGui::BeginTabItem("Features")) {
         ImGui::BeginScrollableArea("##features_content");
 
+        static ImHelpers::LayoutLog layout;
+        layout.Observe("Features/MovementLock+Recorder", ImGui::CalcTextSize("Lock manual movement   [NUM1]").x + ImGui::GetFrameHeight());
+        bool locked = freeCamera.IsMovementLocked();
+        ImGui::BeginDisabled(!freeCamera.IsEnabled());
+        if (ImGui::Checkbox("Lock manual movement", &locked)) freeCamera.SetMovementLocked(locked, "menu");
+        ImHelpers::Tooltip("Hold the camera still. Playback, edits and frame stepping stay available.");
+        ImGui::EndDisabled();
+        if (const char* issue = cfg.MovementLockConflict()) {
+            ImGui::TextWrapped("Lock shortcut disabled (%s)", issue);
+        } else {
+            if (ImGui::GetContentRegionAvail().x > ImGui::GetFontSize() * 16) ImGui::SameLine();
+            ImGui::TextDisabled("[%s]", cfg.GetKeybindString(ActionType::ToggleMovementLock).c_str());
+        }
+        ImGui::PushTextWrapPos(0);
+        static ImHelpers::LayoutLog freezeLayout;
+        freezeLayout.Observe("Features/FreezeTarget+Input", ImGui::CalcTextSize("[P] Freeze enemies & NPCs   [CTRL + P] Cycle").x);
+        const auto freeze = freeCamera.GetFreezeStatus();
+        ImGui::TextWrapped("[%s] Freeze %s  |  Requested: %s", cfg.GetKeybindString(ActionType::ToggleFreeze).c_str(),
+            freeze.Target(), freeze.HasRequest() ? "yes" : "no");
+        ImHelpers::Tooltip("Shows the mod's request. Check the game to confirm the effect.");
+        if (const char* issue = cfg.CycleFreezeConflict())
+            ImGui::TextWrapped("Cycle shortcut disabled (%s)", issue);
+        else
+            ImGui::TextDisabled("[%s] Cycle target", cfg.GetKeybindString(ActionType::CycleFreezeTarget).c_str());
+        if (locked) ImGui::TextWrapped("Movement locked. Uncheck to fly. Timeline playback still works.");
+        if (Input::TimelineOwnsInput())
+            ImGui::TextWrapped("Timeline has input. Hold right mouse over the game or hide the menu [%s].",
+                cfg.GetKeybindString(ActionType::ToggleMenu).c_str());
+        if (!freeze.HasTarget()) ImGui::TextWrapped("Choose a freeze target with the cycle shortcut or in Config > freecam.");
+        RenderFlightTrace();
+        ImGui::PopTextWrapPos();
+        ImHelpers::MotionPanel(freeCamera);
+        CaptureSize::control.Draw();
         RenderSpeedhack();
         RenderCycleWeatherTime();
         RenderFrameStepper();
@@ -536,54 +639,26 @@ void MenuWindow::ConfigTab::Render() {
 void MenuWindow::KeyBindsTab::Render() {
     if (ImGui::BeginTabItem("Keybinds")) {
         ImGui::BeginScrollableArea("##keybinds_content");
+        if (auto* controller = Input::GetInstance()) ImHelpers::GamepadPanel(cfg, *controller);
+        ImGui::SeparatorText("Keyboard");
+        ImGui::TextWrapped("Edit [keybinds] in config.ini and reload to change keyboard shortcuts.");
         ImGui::PushItemWidth(Layout::ITEM_WIDTH);
 
         auto& keybinds = cfg.GetKeybinds();
 
-        static const char* capturingKeybind = nullptr;
-
+        static ImHelpers::LayoutLog shortcuts;
+        shortcuts.Observe("Keybinds/ResetRoll+CycleFreezeTarget",
+            Layout::BUTTON_WIDTH + ImGui::CalcTextSize(" cycle_freeze_target").x);
         for (auto& keybind : keybinds) {
-            std::string name = keybind.name;
-            std::string keybindStr{};
-            // fix: every frame getting string from file
+            std::string keybindStr;
             if (!cfg.GetKeybindString(keybind, &keybindStr)) continue;
-
+            const auto type = keybind.defaultAction.GetType();
             ImGui::PushID(keybind.name);
-
-            ImGui::BeginDisabled();
-            {
-                bool isCapturing = (capturingKeybind == keybind.name);
-
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-
-                std::string capturedKeybindsStr = "";
-                if (isCapturing) {
-                    for (ImGuiKey key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; key = (ImGuiKey)(key + 1)) {
-                        if (!ImGui::IsKeyDown(key)) continue;
-                        //if (funcs::IsLegacyNativeDupe(key) || !ImGui::IsKeyDown(key)) continue; 
-                        std::string keyName = ImGui::GetKeyName(key);
-                        capturedKeybindsStr += keyName + " ";
-                    }
-                }
-
-                std::string label = isCapturing ? capturedKeybindsStr : keybindStr;
-                if (ImGui::Button(label.c_str(), ImVec2(Layout::BUTTON_WIDTH, 0.0f))) {
-                    capturingKeybind = keybind.name;
-                    ImGui::SetNextFrameWantCaptureKeyboard(true);
-                }
-
-                ImGui::PopStyleColor();
-                ImGui::PopStyleColor();
-            }
-            ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip("Changing keybind from gui is currently not implemented");
-            }
-
-            ImGui::SameLine();
-
-            ImGui::TextUnformatted(name.c_str());
+            ImGui::TextWrapped("[%s]  %s",keybindStr.empty() ? "Unbound" : keybindStr.c_str(),keybind.name);
+            const char* issue = type == ActionType::ResetRoll ? cfg.ResetRollConflict() :
+                type == ActionType::CycleFreezeTarget ? cfg.CycleFreezeConflict() :
+                type == ActionType::MarkVisibility ? cfg.MarkConflict() : nullptr;
+            if (issue) ImGui::TextWrapped("Disabled (%s)", issue);
 
             ImGui::PopID();
         }

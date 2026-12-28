@@ -1,5 +1,6 @@
 #pragma once
 #include "core/config/con_var.h"
+#include "core/features/scene_sample.h"
 
 class CodeCave {
 protected:
@@ -25,13 +26,22 @@ class DaytimeUpdateCave : public CodeCave {
 
 public:
     bool IsFreecamOnly() const { return isFreecamOnly; }
-    int* GetCycleSpeedPtr() const { return cycleSpeed; }
+    Flight::Day ObserveDay() const {
+        return isCycleWeatherTime && cycleSpeed
+            ? Flight::Day{true, IsCycleWeatherTime(), std::atomic_ref(*cycleSpeed).load()}
+            : Flight::Day{};
+    }
+    void SetCycleSpeed(int speed) {
+        if (cycleSpeed) std::atomic_ref(*cycleSpeed).store(speed);
+    }
 
-    void ToggleCycleWeatherTime();
+    void ToggleCycleWeatherTime(const char* source);
 
-    bool IsCycleWeatherTime() { return isCycleWeatherTime ? *isCycleWeatherTime : false; }
-    void SetCycleWeatherTime(bool enabled) { if (isCycleWeatherTime) *isCycleWeatherTime = enabled; }
-    void DisableCycleWeatherTime() { if (isCycleWeatherTime) *isCycleWeatherTime = false; }
+    bool IsCycleWeatherTime() const { return isCycleWeatherTime && std::atomic_ref(*isCycleWeatherTime).load(); }
+    void DisableCycleWeatherTime() {
+        if (isCycleWeatherTime && std::atomic_ref(*isCycleWeatherTime).exchange(false))
+            LOG_INFO("lighting.cycle source=freecam_off requested=0");
+    }
 
     void SaveOriginalBytes(uintptr_t hkAddress) override;
     uintptr_t GetDestinationAddress() override;

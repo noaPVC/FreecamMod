@@ -64,6 +64,7 @@ private:
         void RenderCycleWeatherTime();
         void RenderCameraStateManager();
         void RenderPathRecorder();
+        void RenderFlightTrace();
         void Render();
     };
 

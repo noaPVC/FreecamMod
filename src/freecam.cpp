@@ -9,7 +9,6 @@
 
 #include "core/features/path_recorder.h"
 #include "core/game_data_manager.h"
-#include "core/settings_backup.h"
 #include "gui/overlay.h"
 #include "gui/capture/capture_panel.h"
 #include "hook/code_cave.h"
@@ -26,6 +25,7 @@ Freecam::Freecam(HMODULE hModule) : hModule(hModule) {
 bool Freecam::Initialize() {
     if (!cfg.Initialize(hModule, actionMgr)) return false;
     cfg.Reload();
+    freeCamera.OnConfigReload("startup");
 
     ModUtils::AttemptToGetWindowHandle();
     const HWND gameWindow = ModUtils::muWindow;
@@ -36,6 +36,7 @@ bool Freecam::Initialize() {
 
     if (!GameDataManager::Init()) return false;
     freeCamera.Initialize(cfg.GetConfigDirPath());
+    input.AttachFlightTrace(freeCamera.GetFlightTrace());
     if (!input.HookWndProc(gameWindow)) return false;
 
     if (!hookManager.Initialize()) return false;
@@ -58,7 +59,7 @@ bool Freecam::Initialize() {
     if (!DX12Hook::Initialize(gameWindow))
         LOG_ERROR("ui.start source=game stage=hooks outcome=failed camera=available");
 
-    cfg.AddReloadCallback([this](const char*) { freeCamera.OnConfigReload(); });
+    cfg.AddReloadCallback([this](const char* source) { freeCamera.OnConfigReload(source); });
     cfg.AddReloadCallback([this](const char*) { this->OnConfigReload(); });
 
     return true;
@@ -102,7 +103,7 @@ void Freecam::OnConfigReload() {
 
 void Freecam::ToggleFreecam(GameData::GameRend* gameRend) {
     freeCamera.Toggle(gameRend);
-    cfg.Reload();
+    cfg.Reload("toggle");
 }
 
 void Freecam::ProcessInput(GameData::GameRend* gameRend, float deltaTime) {
@@ -110,6 +111,7 @@ void Freecam::ProcessInput(GameData::GameRend* gameRend, float deltaTime) {
 
     using enum ActionType;
     const float scrollDelta = input.GetScrollDelta();
+    freeCamera.UpdateMovementLockKey(IsPressed(ToggleMovementLock), gui.IsEditing());
 
     if (IsJustPressed(Toggle)) {
         ToggleFreecam(gameRend);
@@ -133,8 +135,8 @@ void Freecam::ProcessInput(GameData::GameRend* gameRend, float deltaTime) {
         auto& daytimeUpdateCave = hookManager.GetDaytimeUpdateCave();
         bool isFreecamOnly = daytimeUpdateCave.IsFreecamOnly();
         if (!isFreecamOnly || (isFreecamOnly && freeCamera.IsEnabled())) {
-            daytimeUpdateCave.ToggleCycleWeatherTime();
-        }
+            daytimeUpdateCave.ToggleCycleWeatherTime("key");
+        } else LOG_INFO("lighting.cycle source=key outcome=ignored reason=freecam_off");
     }
 
     // Speedhack
@@ -164,18 +166,23 @@ void Freecam::ProcessInput(GameData::GameRend* gameRend, float deltaTime) {
     freeCamera.SetGamepadDelta(isDefaultSource ? input.GetThumbRight() : 0);
 
     freeCamera.SetIsSprinting(IsPressed(Sprint) || input.IsGamepadPressed(Pad::Action::Sprint));
-    if (IsJustPressed(ToggleFreeze)) freeCamera.ToggleFreeze();
-    if (IsJustPressed(ResetSettings) || input.IsGamepadJustPressed(Pad::Action::Reset)) freeCamera.ResetCameraState(gameRend);
-    if (IsJustPressed(ReloadConfig)) cfg.Reload();
+    const bool resetY = input.IsGamepadJustPressed(Pad::Action::Reset);
+    if (resetY) freeCamera.ResetCameraState(gameRend);
+    if (IsJustPressed(ReloadConfig)) cfg.Reload("reload_key");
 
     if (input.IsGamepadJustPressed(Pad::Action::Weather)) {
-        hookManager.GetDaytimeUpdateCave().ToggleCycleWeatherTime();
+        hookManager.GetDaytimeUpdateCave().ToggleCycleWeatherTime("gamepad");
     }
 
-    if (IsJustPressed(StartEndRecording) || input.IsGamepadJustPressed(Pad::Action::Record)) freeCamera.GetPathRecorder().Record();
-    if (IsJustPressed(StartEndPlayingRecording) || input.IsGamepadJustPressed(Pad::Action::Replay)) freeCamera.GetPathRecorder().PlayRecord();
+    if (IsJustPressed(StartEndRecording)) freeCamera.GetPathRecorder().Record("key");
+    else if (input.IsGamepadJustPressed(Pad::Action::Record)) freeCamera.GetPathRecorder().Record("gamepad");
+    if (IsJustPressed(StartEndPlayingRecording)) freeCamera.GetPathRecorder().PlayRecord("key");
+    else if (input.IsGamepadJustPressed(Pad::Action::Replay)) freeCamera.GetPathRecorder().PlayRecord("gamepad");
 
     float3 velocity = 0;
+    const bool tiltLeft = IsPressed(TiltLeft), tiltRight = IsPressed(TiltRight);
+    const bool leftShoulder = input.IsGamepadPressed(Pad::Action::TiltLeft);
+    const bool rightShoulder = input.IsGamepadPressed(Pad::Action::TiltRight);
     float rollVelocity = 0;
 	float zoomVelocity = 0;
     if (isDefaultSource) {
@@ -187,15 +194,14 @@ void Freecam::ProcessInput(GameData::GameRend* gameRend, float deltaTime) {
                                 - input.IsGamepadPressed(Pad::Action::Down);
 		velocity = { moveRight, moveUp, moveForward };
 
-        rollVelocity = IsPressed(TiltLeft) - IsPressed(TiltRight)
-            + input.IsGamepadPressed(Pad::Action::TiltLeft) - input.IsGamepadPressed(Pad::Action::TiltRight);
+        rollVelocity = tiltLeft - tiltRight + leftShoulder - rightShoulder;
 
         zoomVelocity = IsPressed(ZoomOut) - IsPressed(ZoomIn)
             + input.GetLeftTrigger() - input.GetRightTrigger() - IsPressed(ScrollZoomModifier) * scrollDelta;
     }
 
 	freeCamera.AddVelocity(velocity);
-    freeCamera.AddRollVelocity(rollVelocity);
+    freeCamera.AddRollVelocity(rollVelocity, tiltLeft || tiltRight || leftShoulder || rightShoulder);
     freeCamera.AddZoomVelocity(zoomVelocity);
     
     if (IsPressed(ScrollCameraSpeedModifier)) freeCamera.AddSpeed(isDefaultSource ? scrollDelta : 0);
@@ -224,11 +230,14 @@ void Freecam::ProcessInput(GameData::GameRend* gameRend, float deltaTime) {
             }
         }
     }
+    // Resolve ownership after this update's replay, tilt and slot commands.
+    freeCamera.ApplyCommands(input.PollCameraCommands(), gameRend, timeline.IsPlaying(), resetY);
 }
     
 void Freecam::Update(GameData::GameRend* gameRend) {
+    const auto began = FlightTrace::Clock::now();
     if (input.IsWindowJustGetFocused()) {
-        cfg.Reload();
+        cfg.Reload("focus");
     }
 
     float deltaTime = std::clamp(Time::DeltaTime(), 0.0f, 0.4f);
@@ -237,12 +246,33 @@ void Freecam::Update(GameData::GameRend* gameRend) {
         input.UpdateGamepad();
         ProcessInput(gameRend, deltaTime);
 
-        timeline.Update(gameRend, deltaTime);
-        freeCamera.Update(gameRend, deltaTime);
+        const bool timelinePlaying = freeCamera.IsEnabled() && timeline.IsPlaying();
+        if (freeCamera.IsEnabled()) timeline.Update(gameRend, deltaTime);
+        else timeline.StopPlay();
+        freeCamera.SetTimelineSampleTime(timeline.GetTime());
+        const auto day = freeCamera.GetFlightTrace().IsCapturing()
+            ? hookManager.GetDaytimeUpdateCave().ObserveDay() : Flight::Day{};
+        freeCamera.Update(gameRend, deltaTime, timelinePlaying, nullptr, day);
 
         if (!Overlay::IsInitialized()) input.Reset();
     }
-    freeCamera.SaveCameraState(gameRend);
+
+    if (freeCamera.IsEnabled() || timing.updates) {
+        const auto now = FlightTrace::Clock::now();
+        if (!timing.updates) timing.start = began;
+        const double ms = std::chrono::duration<double, std::milli>(now - began).count();
+        ++timing.updates;
+        timing.totalMs += ms;
+        timing.maxMs = std::max(timing.maxMs, ms);
+        timing.slow += ms >= 4;
+        const double seconds = std::chrono::duration<double>(now - timing.start).count();
+        if (seconds >= 10 || !freeCamera.IsEnabled()) {
+            LOG_INFO("camera.timing updates=%zu wall_s=%.3f rate_hz=%.2f mean_ms=%.3f max_ms=%.3f over_4ms=%zu trace=%d",
+                timing.updates, seconds, seconds > 0 ? timing.updates / seconds : 0,
+                timing.totalMs / timing.updates, timing.maxMs, timing.slow, freeCamera.GetFlightTrace().IsCapturing());
+            timing = {};
+        }
+    }
 }
 
 void __fastcall Freecam::hkUpdateCameraMatrix(GameData::GameRend* gameRend, void* rdx, void* r8, void* r9) {

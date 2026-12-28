@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include "core/config/con_var.h"
 
 class GameStateManager;
@@ -6,7 +7,7 @@ class GameStateManager;
 class FrameStepper {
     GameStateManager& gameStateManager;
 
-    int framesToStep = 0;
+    std::atomic<int> framesToStep{0};
 
     bool wasGameFrozen = false;
     bool wasEntitiesFrozen = false;

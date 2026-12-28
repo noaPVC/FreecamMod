@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include "core/mod_context.h"
 #include "core/config/con_var.h"
 #include "core/timeline/timeline.h"
@@ -13,7 +14,7 @@ class ActionManager;
 class GUI {
 public:
     explicit GUI(ModContext& ctx)
-        : cfg(ctx.cfg), input(ctx.input), actionMgr(ctx.actionMgr)
+        : freeCamera(ctx.freeCamera), cfg(ctx.cfg), input(ctx.input)
         , timeline_window(ctx.timeline, ctx.freeCamera, ctx.input, ctx.actionMgr, ctx.cfg)
         , menu_window(ctx, ctx.timeline, timeline_window) 
     {
@@ -23,17 +24,19 @@ public:
     void Initialize();
     bool RegisterHooks(HookManager& hookManager);
     void Render();
+    bool IsEditing() const { return editing.load(); }
 
 private:
+    std::atomic<bool> editing{false};
     MenuWindow menu_window;
     TimelineWindow timeline_window;
 
+    FreeCamera& freeCamera;
     Config& cfg;
     Input& input;
-    ActionManager& actionMgr;
 
     bool is_visible = true;
-    bool is_cursor_visible = true;
+    std::atomic<bool> is_cursor_visible{false};
     ImGuiStyle baseStyle{};
 
     static inline GUI* instance = nullptr;
@@ -55,6 +58,7 @@ private:
     ConVar<bool> notifyFreecam{ "gui", "notify_freecam", false };
     ConVar<bool> notifySpeedhack{ "gui", "notify_speedhack", true };
     ConVar<bool> notifyFrameStepped{ "gui", "notify_frame_stepped", true };
+    ConVar<bool> notifyFreeze{ "gui", "notify_freeze", true };
     ConVar<bool> notifyCycleWeatherTime{ "gui", "notify_cycle_weather_time", true };
     ConVar<bool> notifyRecord{ "gui", "notify_record", true };
     ConVar<bool> notifyPlayRecord{ "gui", "notify_play_record", true };

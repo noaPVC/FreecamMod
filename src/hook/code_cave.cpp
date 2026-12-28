@@ -68,9 +68,11 @@ uintptr_t DaytimeUpdateCave::GetDestinationAddress() {
     return (uintptr_t)&CodeCaveAsm::DaytimeUpdateAsm::DaytimeUpdateFunc;
 }
 
-void DaytimeUpdateCave::ToggleCycleWeatherTime() {
+void DaytimeUpdateCave::ToggleCycleWeatherTime(const char* source) {
     if (isCycleWeatherTime) {
-        *isCycleWeatherTime = !(*isCycleWeatherTime);
-        EventBus::Emit(Event::ToggleCycleWeatherTime{ .isEnabled = *isCycleWeatherTime });
-    }
+        const bool enabled = !IsCycleWeatherTime();
+        std::atomic_ref(*isCycleWeatherTime).store(enabled);
+        LOG_INFO("lighting.cycle source=%s requested=%d step_raw=%d", source, enabled, ObserveDay().step);
+        EventBus::Emit(Event::ToggleCycleWeatherTime{ .isEnabled = enabled });
+    } else LOG_WARN("lighting.cycle source=%s outcome=ignored reason=unavailable", source);
 }

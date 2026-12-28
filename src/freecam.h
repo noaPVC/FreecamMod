@@ -47,6 +47,11 @@ private:
     void ToggleFreecam(GameData::GameRend* gameRend);
 
     float frameStepperTimePressed = 0.0f;
+    struct {
+        FlightTrace::Clock::time_point start{};
+        size_t updates = 0, slow = 0;
+        double totalMs = 0, maxMs = 0;
+    } timing;
 
     using updateCameraMatrix_t = void(__fastcall*)(void*, void*, void*, void*);
     static inline updateCameraMatrix_t origUpdateCameraMatrix{};
