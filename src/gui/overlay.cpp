@@ -1,4 +1,7 @@
 #include "gui/overlay.h"
+#include "gui/capture/buffers.h"
+#include "gui/capture/scene_probe.h"
+#include "gui/capture/capture_panel.h"
 
 #include "core/input/input.h"
 #include "utils/debug.h"
@@ -22,11 +25,16 @@ namespace Overlay {
         ComPtr<ID3D12Resource> render_target{};
         D3D12_CPU_DESCRIPTOR_HANDLE  render_target_descriptor{};
         UINT64 fence_value = 0;
+        CenterProbe center;
     };
 
     render_callback_t g_render_callback{};
     imgui_init_callback_t g_imgui_init_callback{};
-    bool g_is_initialized = false;
+    std::atomic<bool> g_is_initialized{false};
+    bool g_context = false;
+    std::mutex g_renderMutex;
+    FlightTrace* g_trace{};
+    LocalMemory g_memory;
 
     HWND g_hwnd{};
     UINT g_buffer_count{};
@@ -48,41 +56,37 @@ namespace Overlay {
     void SetRenderCallback(render_callback_t callback) { g_render_callback = std::move(callback); }
     void SetImGuiInitCallback(imgui_init_callback_t callback) { g_imgui_init_callback = std::move(callback); }
 
-    void WaitForGPU() {
-        DX12Hook::g_command_queue->Signal(g_fence.Get(), ++g_fence_last_signaled);
-        g_fence->SetEventOnCompletion(g_fence_last_signaled, g_fence_event);
-        ::WaitForSingleObject(g_fence_event, INFINITE);
+    bool WaitForFence(UINT64 value) {
+        if (g_fence->GetCompletedValue() >= value) return true;
+        if (FAILED(g_fence->SetEventOnCompletion(value, g_fence_event))) return false;
+        return WaitForSingleObject(g_fence_event, 2000) == WAIT_OBJECT_0 && g_fence->GetCompletedValue() >= value;
     }
 
-    void CreateRenderTargets() {
-        LOG_INFO("Creating render targets...");
-        for (UINT i = 0; i < g_buffer_count; ++i) {
-            ComPtr<ID3D12Resource> back_buffer{};
-            DX12Hook::g_swap_chain->GetBuffer(i, IID_PPV_ARGS(&back_buffer));
-            DX12Hook::g_device->CreateRenderTargetView(back_buffer.Get(), nullptr, g_frame_contexts[i].render_target_descriptor);
-            g_frame_contexts[i].render_target = back_buffer;
-        }
+    bool WaitForGPU() {
+        return SUCCEEDED(DX12Hook::g_command_queue.load()->Signal(g_fence.Get(), ++g_fence_last_signaled)) &&
+            WaitForFence(g_fence_last_signaled);
     }
 
-    void ReleaseRenderTargets() {
-        LOG_INFO("Releasing render targets...");
+    bool CreateRenderTargets() {
         for (UINT i = 0; i < g_buffer_count; ++i) {
-            g_frame_contexts[i].render_target.Reset();
-            g_frame_contexts[i].fence_value = 0;
+            auto& frame = g_frame_contexts[i];
+            const HRESULT result = DX12Hook::g_swap_chain->GetBuffer(i, IID_PPV_ARGS(&frame.render_target));
+            if (FAILED(result) || !frame.render_target) {
+                LOG_ERROR("overlay.buffers outcome=failed stage=get_buffer index=%u hr=%lx", i, result);
+                return false;
+            }
+            DX12Hook::g_device->CreateRenderTargetView(frame.render_target.Get(), nullptr, frame.render_target_descriptor);
         }
+        return true;
     }
 
     void Cleanup() {
         LOG_INFO("Cleaning up overlay...");
-        if (g_frame_contexts) {
-            for (UINT i = 0; i < g_buffer_count; ++i) {
-                g_frame_contexts[i].command_allocator.Reset();
-            }
-
-            delete[] g_frame_contexts;
-            g_frame_contexts = nullptr;
-        }
-
+        g_memory = {};
+        delete[] g_frame_contexts;
+        g_frame_contexts = nullptr;
+        g_buffer_count = 0;
+        g_fence_last_signaled = 0;
         g_command_list.Reset();
         g_rtv_heap.Reset();
         g_srv_heap.Reset();
@@ -95,17 +99,16 @@ namespace Overlay {
         ImGui_ImplWin32_Shutdown();
     }
 
-    void InitializeImGuiBackend(HWND hwnd) {
-        ImGui_ImplWin32_Init(hwnd);
-        ImGui_ImplDX12_Init(
-            DX12Hook::g_device.Get(),
-            g_buffer_count,
-            g_rtv_format,
-            g_srv_heap.Get(),
-            g_srv_heap->GetCPUDescriptorHandleForHeapStart(),
-            g_srv_heap->GetGPUDescriptorHandleForHeapStart()
-        );
-        ImGui_ImplDX12_CreateDeviceObjects();
+    bool InitializeImGuiBackend(HWND hwnd) {
+        if (!ImGui_ImplWin32_Init(hwnd)) return false;
+        if (!ImGui_ImplDX12_Init(DX12Hook::g_device.Get(), g_buffer_count, g_rtv_format, g_srv_heap.Get(),
+                g_srv_heap->GetCPUDescriptorHandleForHeapStart(), g_srv_heap->GetGPUDescriptorHandleForHeapStart())) {
+            ImGui_ImplWin32_Shutdown();
+            return false;
+        }
+        if (ImGui_ImplDX12_CreateDeviceObjects()) return true;
+        ShutdownImGui();
+        return false;
     }
 
     void InitializeImGui() {
@@ -125,7 +128,7 @@ namespace Overlay {
             g_imgui_init_callback();
 
         io.Fonts->Build();
-        InitializeImGuiBackend(g_hwnd);
+        g_context = true;
     }
 
     bool Initialize() {
@@ -134,6 +137,11 @@ namespace Overlay {
         DXGI_SWAP_CHAIN_DESC1 swap_chain_desc1{};
         if (FAILED(DX12Hook::g_swap_chain->GetDesc1(&swap_chain_desc1))) {
             LOG_ERROR("Failed to get swapchain description");
+            return false;
+        }
+        if (!UsableBuffers(swap_chain_desc1)) {
+            LOG_WARN("overlay.buffers outcome=invalid count=%u format=%u width=%u height=%u", swap_chain_desc1.BufferCount,
+                swap_chain_desc1.Format, swap_chain_desc1.Width, swap_chain_desc1.Height);
             return false;
         }
         g_buffer_count = swap_chain_desc1.BufferCount;
@@ -204,15 +212,36 @@ namespace Overlay {
             return false;
         }
 
-        CreateRenderTargets();
-        InitializeImGui();
-
+        if (!CreateRenderTargets()) return false;
+        if (!g_context) InitializeImGui();
+        if (!InitializeImGuiBackend(g_hwnd)) {
+            LOG_ERROR("overlay.buffers outcome=failed stage=backend");
+            return false;
+        }
         g_is_initialized = true;
-        LOG_INFO("Overlay initialized successfully");
+        LOG_INFO("overlay.buffers outcome=ready count=%u format=%u width=%u height=%u",
+            g_buffer_count, g_rtv_format, swap_chain_desc1.Width, swap_chain_desc1.Height);
         return true;
     }
 
-    void Render() {
+    bool Render(Flight::LinkState link) {
+        UINT back_buffer_idx = DX12Hook::g_swap_chain->GetCurrentBackBufferIndex();
+        if (!UsableFrame(back_buffer_idx, g_buffer_count, back_buffer_idx < g_buffer_count &&
+                g_frame_contexts[back_buffer_idx].render_target.Get())) return false;
+        FrameContext* frame_context = &g_frame_contexts[back_buffer_idx];
+        if (!WaitForFence(frame_context->fence_value) || FAILED(frame_context->command_allocator->Reset()) ||
+            FAILED(g_command_list->Reset(frame_context->command_allocator.Get(), nullptr))) return false;
+        // Pair the latest camera update with this Present before drawing Freecam's UI.
+        // A stopped or restarted capture cannot accept a delayed measurement.
+        frame_context->center.Resolve(*g_trace);
+        if (const auto id = g_trace->CaptureId()) {
+            const auto now = FlightTrace::Clock::now();
+            const auto d = frame_context->render_target->GetDesc();
+            const auto budget = g_memory.Observe(id, DX12Hook::g_swap_chain.Get(), DX12Hook::g_device.Get(), now);
+            const auto ticket = g_trace->Present(id, {unsigned(d.Width), d.Height, unsigned(d.Format), budget, link}, now);
+            frame_context->center.Enqueue(*g_trace, ticket, DX12Hook::g_device.Get(), g_command_list.Get(),
+                frame_context->render_target.Get(), d);
+        }
         ImGui_ImplDX12_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
@@ -221,14 +250,6 @@ namespace Overlay {
 
         ImGui::Render();
 
-        UINT back_buffer_idx = DX12Hook::g_swap_chain->GetCurrentBackBufferIndex();
-        FrameContext* frame_context = &g_frame_contexts[back_buffer_idx];
-        if (g_fence->GetCompletedValue() < frame_context->fence_value) {
-            g_fence->SetEventOnCompletion(frame_context->fence_value, g_fence_event);
-            ::WaitForSingleObject(g_fence_event, INFINITE);
-        }
-
-        frame_context->command_allocator->Reset();
 
         D3D12_RESOURCE_BARRIER barrier = {};
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -239,7 +260,6 @@ namespace Overlay {
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
 
         ID3D12DescriptorHeap* heaps[] = { g_srv_heap.Get() };
-        g_command_list->Reset(frame_context->command_allocator.Get(), nullptr);
         g_command_list->ResourceBarrier(1, &barrier);
         g_command_list->OMSetRenderTargets(1, &frame_context->render_target_descriptor, FALSE, nullptr);
         g_command_list->SetDescriptorHeaps(1, heaps);
@@ -249,79 +269,88 @@ namespace Overlay {
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
         g_command_list->ResourceBarrier(1, &barrier);
-        g_command_list->Close();
+        if (FAILED(g_command_list->Close())) return false;
 
         ID3D12CommandList* lists[] = { g_command_list.Get() };
-        DX12Hook::g_command_queue->ExecuteCommandLists(1, lists);
-        DX12Hook::g_command_queue->Signal(g_fence.Get(), ++g_fence_last_signaled);
+        auto* queue = DX12Hook::g_command_queue.load();
+        queue->ExecuteCommandLists(1, lists);
+        if (FAILED(queue->Signal(g_fence.Get(), ++g_fence_last_signaled))) return false;
         frame_context->fence_value = g_fence_last_signaled;
+        return true;
     }
 
 
-    void OnPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT flags) {
-        if (!DX12Hook::g_swap_chain || !DX12Hook::g_device || !DX12Hook::g_command_queue) return;
-
-        if (!DX12Hook::g_is_resizing) {
-            if (!g_is_initialized && g_attempts_to_init < max_attempts_to_init) {
-                if (!Initialize()) {
-                    Cleanup();
-                    ++g_attempts_to_init;
-                }
-            }
-
-            if (g_is_initialized) {
-                Render();
-
-                Input* instance = Input::GetInstance();
-                if (instance) instance->Reset();
-            }
-        }
-    }
-
-    void BeforeResizeBuffers(IDXGISwapChain* swapChain, UINT bufferCount, UINT width, UINT height, DXGI_FORMAT newFormat, UINT swapChainFlags) {
-        LOG_INFO("Resizing buffers... (%ux%u fmt=%u)", width, height, newFormat);
-
-        if (!DX12Hook::g_swap_chain || !DX12Hook::g_device || !DX12Hook::g_command_queue) return;
-
+    bool RetireFrames() {
         if (g_is_initialized) {
-            WaitForGPU();
+            if (!WaitForGPU()) {
+                LOG_ERROR("overlay.buffers outcome=deferred stage=fence");
+                return false; // Keep resources alive until the GPU releases them.
+            }
+            g_is_initialized = false;
             ShutdownImGui();
-            ReleaseRenderTargets();
         }
+        Cleanup();
+        return true;
     }
 
-    void AfterResizeBuffers(IDXGISwapChain* swapChain, UINT bufferCount, UINT width, UINT height, DXGI_FORMAT newFormat, UINT swapChainFlags) {
-        if (!DX12Hook::g_swap_chain || !DX12Hook::g_device || !DX12Hook::g_command_queue) return;
-
-        if (g_is_initialized) {
-            g_buffer_count = bufferCount;
-            g_rtv_format = newFormat;
-
-            if (DX12Hook::g_swap_chain)
-                DX12Hook::g_swap_chain.Reset();
-
-            if (FAILED(swapChain->QueryInterface(IID_PPV_ARGS(&DX12Hook::g_swap_chain))))
-                return;
-
-            CreateRenderTargets();
-
-            DX12Hook::g_swap_chain->GetHwnd(&g_hwnd);
-            InitializeImGuiBackend(g_hwnd);
+    bool g_retirePending = false;
+    void OnPresent(IDXGISwapChain* swapChain, UINT, UINT flags) {
+        std::unique_lock lock(g_renderMutex, std::try_to_lock);
+        if (!lock || DX12Hook::g_is_resizing || (flags & DXGI_PRESENT_TEST) ||
+            !DX12Hook::g_swap_chain || !DX12Hook::g_device || !DX12Hook::g_command_queue.load()) return;
+        if (g_retirePending) {
+            if (g_attempts_to_init >= max_attempts_to_init) return;
+            if (!RetireFrames()) { ++g_attempts_to_init; return; }
+            g_retirePending = false;
         }
+        if (!g_is_initialized && g_attempts_to_init < max_attempts_to_init && !Initialize()) {
+            Cleanup();
+            ++g_attempts_to_init;
+        }
+        if (!g_is_initialized) return;
+        CaptureSize::control.Present(swapChain);
+        Flight::LinkState link{};
+        if (!Render(link)) {
+            LOG_ERROR("overlay.frame outcome=skipped stage=render");
+            g_retirePending = true;
+            ++g_attempts_to_init;
+        } else {
+            if (g_fence_last_signaled == 1)
+                LOG_INFO("overlay.frame source=dx12 outcome=submitted vertices=%d", ImGui::GetDrawData()->TotalVtxCount);
+            g_attempts_to_init = 0;
+        }
+        if (auto* input = Input::GetInstance()) input->Reset();
+    }
 
-        LOG_INFO("Buffer resizing completed");
+    void BeforeResizeBuffers(IDXGISwapChain*, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT) {
+        std::unique_lock lock(g_renderMutex, std::try_to_lock);
+        if (!lock) {
+            LOG_WARN("overlay.resize stage=begin outcome=busy action=retain_resources");
+            return;
+        }
+        LOG_INFO("overlay.resize source=dxgi stage=begin width=%u height=%u count=%u format=%u", width, height, count, format);
+        g_retirePending = !RetireFrames();
+        g_attempts_to_init = 0;
+    }
+
+    void AfterResizeBuffers(IDXGISwapChain*, HRESULT hr) {
+        // Recreate from GetDesc1 on the next real Present, even after failure. The
+        // old array, RTV heap, allocators and backend all depended on buffer count.
+        Logger::Log(FAILED(hr) ? "WARN" : "INFO",
+            "overlay.resize source=dxgi stage=return hr=%lx action=query_on_present", hr);
     }
 
     void OnExecuteCommandLists(ID3D12CommandQueue* commandQueue, UINT numCommandLists, ID3D12CommandList* const* ppCommandLists) {}
 
-    void InitializeOverlay() {
+    void InitializeOverlay(FlightTrace& trace) {
+        g_trace = &trace;
         DX12Hook::g_presentCallback = OnPresent;
         DX12Hook::g_beforeResizeBuffersCallback = BeforeResizeBuffers;
         DX12Hook::g_afterResizeBuffersCallback = AfterResizeBuffers;
         DX12Hook::g_executeCommandListsCallback = OnExecuteCommandLists;
     }
 
-    void UninitializeOverlay() {
+    void UninitializeOverlay(bool processDetach) {
         LOG_INFO("Uninitializing overlay...");
 
         DX12Hook::g_presentCallback = nullptr;
@@ -329,15 +358,12 @@ namespace Overlay {
         DX12Hook::g_afterResizeBuffersCallback = nullptr;
         DX12Hook::g_executeCommandListsCallback = nullptr;
 
-        if (g_is_initialized) {
-            g_is_initialized = false;
-            WaitForGPU();
-            ShutdownImGui();
+        if (processDetach) return; // Never wait on render or GPU work under loader lock.
+        std::lock_guard lock(g_renderMutex);
+        if (!RetireFrames()) return;
+        if (g_context) {
             ImGui::DestroyContext();
-
-            ReleaseRenderTargets();
+            g_context = false;
         }
-
-        Cleanup();
     }
 }

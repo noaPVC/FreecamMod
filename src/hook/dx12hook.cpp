@@ -2,6 +2,7 @@
 
 #include "utils/debug.h"
 #include <MinHook.h>
+#include <mutex>
 
 namespace DX12Hook {
     void* g_executeCommandLists{};
@@ -16,7 +17,48 @@ namespace DX12Hook {
     resize_buffers_t  g_origResizeBuffers{};
     execute_command_lists_t g_origExecuteCommandLists{};
     
-    bool g_after_first_present = false;
+    namespace {
+        HWND targetWindow{};
+        ULONGLONG started{};
+        bool reportedWait{};
+        unsigned skipped{};
+        std::mutex selection;
+        std::atomic<IDXGISwapChain*> selectedChain{}; // Lifetime held by g_swap_chain.
+        ComPtr<ID3D12CommandQueue> queueOwner;
+
+        enum Skip : unsigned { Description = 1, OtherWindow = 2, Device = 4, Interface = 8,
+                               OtherType = 16, OtherDevice = 32 };
+        void SkipOnce(Skip bit, const char* reason, HRESULT hr = S_OK) {
+            if (skipped & bit) return;
+            skipped |= bit;
+            LOG_INFO("ui.start source=dx12 outcome=skipped reason=%s hr=%lx elapsed_ms=%llu",
+                reason, hr, GetTickCount64() - started);
+        }
+    }
+
+    bool BindWindow(HWND gameWindow) {
+        // ModUtils stores its HWND in a header-local static. The caller must pass
+        // the very same window it used for input, before any hooks are enabled.
+        if (!gameWindow || !IsWindow(gameWindow)) {
+            LOG_ERROR("ui.start source=dx12 stage=window outcome=invalid");
+            return false;
+        }
+        targetWindow = gameWindow;
+        started = GetTickCount64();
+        skipped = 0;
+        reportedWait = false;
+        LOG_INFO("ui.start source=dx12 stage=window outcome=bound");
+        return true;
+    }
+
+    void CheckStartup() {
+        if (!targetWindow || reportedWait || g_command_queue.load()) return;
+        const auto elapsed = GetTickCount64() - started;
+        if (elapsed < 5000) return;
+        reportedWait = true;
+        LOG_WARN("ui.start source=dx12 stage=%s outcome=waiting elapsed_ms=%llu",
+            selectedChain.load() ? "queue" : "present", elapsed);
+    }
 
     class DummyHWND {
         HWND hwnd{};
@@ -46,6 +88,7 @@ namespace DX12Hook {
         const MH_STATUS enableStatus = MH_EnableHook(pTarget);
         if (enableStatus != MH_OK) {
             LOG_ERROR("MH_EnableHook failed (status=%d, target=%p)", enableStatus, pTarget);
+            MH_RemoveHook(pTarget);
             return false;
         }
 
@@ -53,15 +96,36 @@ namespace DX12Hook {
         return true;
     }
     
-    inline HRESULT __stdcall hkPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT flags) {
-        g_after_first_present = true;
-        if (!g_device) swapChain->GetDevice(IID_PPV_ARGS(&g_device));
-        if (!g_swap_chain) swapChain->QueryInterface(IID_PPV_ARGS(&g_swap_chain));
+    void ObservePresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT flags) {
+        if ((flags & DXGI_PRESENT_TEST) || !targetWindow) return;
+        if (!selectedChain.load()) {
+            std::unique_lock lock(selection, std::try_to_lock);
+            if (!lock || selectedChain.load()) return;
+            DXGI_SWAP_CHAIN_DESC d{};
+            auto hr = swapChain->GetDesc(&d);
+            if (FAILED(hr)) return SkipOnce(Description, "description", hr);
+            if (d.OutputWindow != targetWindow) return SkipOnce(OtherWindow, "other_window");
+            ComPtr<ID3D12Device> device;
+            hr = swapChain->GetDevice(IID_PPV_ARGS(&device));
+            if (FAILED(hr)) return SkipOnce(Device, "device", hr);
+            hr = swapChain->QueryInterface(IID_PPV_ARGS(&g_swap_chain));
+            if (FAILED(hr)) return SkipOnce(Interface, "swapchain3", hr);
+            g_device = std::move(device);
+            selectedChain.store(swapChain);
+            LOG_INFO("ui.start source=dx12 stage=present outcome=matched elapsed_ms=%llu", GetTickCount64() - started);
+        }
+        if (selectedChain.load() != swapChain || !g_command_queue.load()) return;
         if (g_presentCallback) g_presentCallback(swapChain, syncInterval, flags);
+    }
+
+    inline HRESULT __stdcall hkPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT flags) {
+        ObservePresent(swapChain, syncInterval, flags);
         return g_origPresent(swapChain, syncInterval, flags);
     }
     
     inline HRESULT __stdcall hkResizeBuffers(IDXGISwapChain* swapChain, UINT bufferCount, UINT width, UINT height, DXGI_FORMAT newFormat, UINT swapChainFlags) {
+        if (swapChain != selectedChain.load())
+            return g_origResizeBuffers(swapChain, bufferCount, width, height, newFormat, swapChainFlags);
         g_is_resizing = true;
 
         if (g_beforeResizeBuffersCallback)
@@ -70,19 +134,31 @@ namespace DX12Hook {
         HRESULT hr = g_origResizeBuffers(swapChain, bufferCount, width, height, newFormat, swapChainFlags);
     
         if (g_afterResizeBuffersCallback)
-            g_afterResizeBuffersCallback(swapChain, bufferCount, width, height, newFormat, swapChainFlags);
+            g_afterResizeBuffersCallback(swapChain, hr);
     
         g_is_resizing = false;
 
         return hr;
     }
     
-    inline void __stdcall hkExecuteCommandLists(ID3D12CommandQueue* commandQueue, UINT numCommandLists, ID3D12CommandList* const* ppCommandLists) {
-        if (!g_command_queue && g_after_first_present) {
-            g_command_queue = commandQueue;
-        }
-        g_after_first_present = false;
+    void ObserveQueue(ID3D12CommandQueue* commandQueue) {
+        if (g_command_queue.load() || !selectedChain.load()) return;
+        std::unique_lock lock(selection, std::try_to_lock);
+        if (!lock || g_command_queue.load()) return;
+        // Copy/compute submissions can arrive first on every frame. Wait for
+        // the first eligible graphics queue without consuming that opportunity.
+        if (commandQueue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT)
+            return SkipOnce(OtherType, "non_graphics_queue");
+        ComPtr<ID3D12Device> owner;
+        const auto hr = commandQueue->GetDevice(IID_PPV_ARGS(&owner));
+        if (FAILED(hr) || owner.Get() != g_device.Get()) return SkipOnce(OtherDevice, "other_device", hr);
+        queueOwner = commandQueue;
+        g_command_queue.store(commandQueue);
+        LOG_INFO("ui.start source=dx12 stage=queue outcome=matched elapsed_ms=%llu", GetTickCount64() - started);
+    }
 
+    inline void __stdcall hkExecuteCommandLists(ID3D12CommandQueue* commandQueue, UINT numCommandLists, ID3D12CommandList* const* ppCommandLists) {
+        ObserveQueue(commandQueue);
         if (g_executeCommandListsCallback) g_executeCommandListsCallback(commandQueue, numCommandLists, ppCommandLists);
         g_origExecuteCommandLists(commandQueue, numCommandLists, ppCommandLists);
     }
@@ -130,7 +206,8 @@ namespace DX12Hook {
         return swapChain;
     }
 
-    bool Initialize() {
+    bool Initialize(HWND gameWindow) {
+        if (!BindWindow(gameWindow)) return false;
         LOG_INFO("Initializing DX12Hook...");
         ComPtr<ID3D12Device> device = CreateDummyDevice();
         if (!device) return false;
@@ -153,22 +230,25 @@ namespace DX12Hook {
         LOG_INFO("Present = %p", g_present);
         LOG_INFO("ResizeBuffers = %p", g_resizeBuffers);
 
-        if (!Hook(g_present, &hkPresent, (void**)&g_origPresent)) return false;
-        if (!Hook(g_resizeBuffers, &hkResizeBuffers, (void**)&g_origResizeBuffers)) return false;
         if (!Hook(g_executeCommandLists, &hkExecuteCommandLists, (void**)&g_origExecuteCommandLists)) return false;
+        if (!Hook(g_resizeBuffers, &hkResizeBuffers, (void**)&g_origResizeBuffers)) return false;
+        if (!Hook(g_present, &hkPresent, (void**)&g_origPresent)) return false;
 
         return true;
     }
 
     void Uninitialize() {
         LOG_INFO("Uninitializing DX12Hook...");
-        MH_DisableHook(g_present);
-        MH_DisableHook(g_resizeBuffers);
-        MH_DisableHook(g_executeCommandLists);
-        MH_RemoveHook(g_present);
-        MH_RemoveHook(g_resizeBuffers);
-        MH_RemoveHook(g_executeCommandLists);
+        if (g_origPresent) MH_RemoveHook(g_present);
+        if (g_origResizeBuffers) MH_RemoveHook(g_resizeBuffers);
+        if (g_origExecuteCommandLists) MH_RemoveHook(g_executeCommandLists);
+        g_origPresent = nullptr;
+        g_origResizeBuffers = nullptr;
+        g_origExecuteCommandLists = nullptr;
+        targetWindow = nullptr;
         g_command_queue = nullptr;
+        queueOwner.Reset();
+        selectedChain = nullptr;
         g_swap_chain.Reset();
         g_device.Reset();
     }

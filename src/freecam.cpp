@@ -11,6 +11,7 @@
 #include "core/game_data_manager.h"
 #include "core/settings_backup.h"
 #include "gui/overlay.h"
+#include "gui/capture/capture_panel.h"
 #include "hook/code_cave.h"
 #include "hook/dx12hook.h"
 #include "utils/time.h"
@@ -27,11 +28,15 @@ bool Freecam::Initialize() {
     cfg.Reload();
 
     ModUtils::AttemptToGetWindowHandle();
-    if (!ModUtils::muWindow) return false;
+    const HWND gameWindow = ModUtils::muWindow;
+    if (!gameWindow) {
+        LOG_ERROR("ui.start source=game stage=window outcome=missing");
+        return false;
+    }
 
     if (!GameDataManager::Init()) return false;
     freeCamera.Initialize(cfg.GetConfigDirPath());
-    if (!input.HookWndProc(ModUtils::muWindow)) return false;
+    if (!input.HookWndProc(gameWindow)) return false;
 
     if (!hookManager.Initialize()) return false;
     if (!hookManager.Hook(&GameDataManager::UpdateCameraMatrixFunc, &hkUpdateCameraMatrix, (void**)&origUpdateCameraMatrix))
@@ -46,10 +51,12 @@ bool Freecam::Initialize() {
 
     if (!hookManager.GetDaytimeUpdateCave().Hook(GameDataManager::DaytimeUpdateFunc.address)) return false;
 
-    DX12Hook::Initialize();
     Overlay::SetImGuiInitCallback([this]() { gui.Initialize(); });
     Overlay::SetRenderCallback([this]() { gui.Render(); });
-    Overlay::InitializeOverlay();
+    Overlay::InitializeOverlay(freeCamera.GetFlightTrace());
+    // Publish the callbacks before any rendering thread can enter Present.
+    if (!DX12Hook::Initialize(gameWindow))
+        LOG_ERROR("ui.start source=game stage=hooks outcome=failed camera=available");
 
     cfg.AddReloadCallback([this]() { freeCamera.OnConfigReload(); });
     cfg.AddReloadCallback([this]() { this->OnConfigReload(); });
@@ -58,12 +65,24 @@ bool Freecam::Initialize() {
 }
 
 void Freecam::Run() {
-    if (!Initialize()) return;
+    if (!Initialize()) {
+        LOG_ERROR("session.init outcome=failed");
+        return;
+    }
 
+    auto nextDrain = std::chrono::steady_clock::now();
     while (isRunning) {
-        if (actionMgr.IsPressed(ActionType::ExitMod)) break;
+        CaptureSize::control.Pump();
         freeCamera.PumpOptionRetry();
-        Logger::Drain();
+        auto now = std::chrono::steady_clock::now();
+        if (now >= nextDrain) {
+            DX12Hook::CheckStartup();
+            Logger::Drain();
+            nextDrain = now + std::chrono::milliseconds(250);
+        }
+        auto& trace = freeCamera.GetFlightTrace();
+        if (trace.ExportRequested()) trace.ExportPending(cfg.GetConfigDirPath());
+        if (actionMgr.IsPressed(ActionType::ExitMod)) break;
         Sleep(10);
     }
 }
@@ -236,7 +255,8 @@ void Freecam::Dispose(bool processDetach) {
     LOG_INFO("Disposing Freecam...");
     isRunning = false;
 
-    Overlay::UninitializeOverlay();
+    if (!processDetach) CaptureSize::control.Shutdown();
+    Overlay::UninitializeOverlay(processDetach);
     DX12Hook::Uninitialize();
 
     freeCamera.DisableCamera();

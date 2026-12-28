@@ -6,15 +6,17 @@
 #include <dxgi1_6.h>
 
 #include <functional>
+#include <atomic>
 
 using Microsoft::WRL::ComPtr;
 
 namespace DX12Hook {
-    inline ID3D12CommandQueue* g_command_queue{};  // must be raw pointer
+    // Published only after a direct queue from the selected device is retained.
+    inline std::atomic<ID3D12CommandQueue*> g_command_queue{nullptr};
     inline ComPtr<ID3D12Device> g_device{};
     inline ComPtr<IDXGISwapChain3> g_swap_chain{};
 
-    inline bool g_is_resizing = false;
+    inline std::atomic<bool> g_is_resizing{false};
 
     using present_callback_t = std::function<void(IDXGISwapChain*, UINT, UINT)>;
     using resize_buffers_callback_t = std::function<void(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT)>;
@@ -22,9 +24,15 @@ namespace DX12Hook {
 
     inline present_callback_t g_presentCallback{};
     inline resize_buffers_callback_t g_beforeResizeBuffersCallback{};
-    inline resize_buffers_callback_t g_afterResizeBuffersCallback{};
+    inline std::function<void(IDXGISwapChain*, HRESULT)> g_afterResizeBuffersCallback{};
     inline execute_command_lists_callback_t g_executeCommandListsCallback{};
 
-    bool Initialize();
+    bool Initialize(HWND gameWindow);
+    void CheckStartup();
     void Uninitialize();
+
+    // Shared by the DXGI callbacks and the offline WARP fixture.
+    bool BindWindow(HWND gameWindow);
+    void ObservePresent(IDXGISwapChain* chain, UINT syncInterval, UINT flags);
+    void ObserveQueue(ID3D12CommandQueue* queue);
 }
