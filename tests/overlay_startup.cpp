@@ -42,6 +42,7 @@ void Run(const char* config) {
     menu->cfg.Reload();
     menu->input.SetWindowFocused(true);
     int initialized = 0, frames = 0;
+    bool plain=false,notice=false;
     Overlay::SetImGuiInitCallback([&] {
         ++initialized;
         menu->gui.Initialize();
@@ -50,6 +51,9 @@ void Run(const char* config) {
     Overlay::SetRenderCallback([&] {
         ++frames;
         menu->gui.Render();
+        if (notice)
+            ImGui::GetForegroundDrawList()->AddRectFilled({8,8},{60,18},IM_COL32_WHITE);
+        if (plain) return;
 #ifdef FREECAM_DYNAMIC
         // Exercise the real panel in a narrow hidden window without touching a game.
         ImGui::SetNextWindowSize(ImVec2(252, 390));
@@ -124,6 +128,28 @@ void Run(const char* config) {
     menu->input.Reset();
     draw();
     CHECK(!visible());
+    // Simulate a clean recording. Even with no UI, sampling must submit
+    // the copy and retire it on the next visit to this swap-chain slot.
+    plain=true;
+    const auto before=frames;
+    for (int i=0;i<180;++i) {
+        draw();
+        CHECK(ImGui::GetDrawData()->CmdListsCount==0);
+    }
+    CHECK(frames==before+180 && !visible());
+    auto& trace=menu->camera.GetFlightTrace();
+    CHECK(trace.Start(true));
+    trace.Record(nullptr,nullptr,{});
+    draw();
+    draw();
+    CHECK(trace.GetSnapshot().last.render.probe==Flight::Probe::Ready);
+    trace.Stop();
+    // A notice can be the only overlay content while the menu stays closed.
+    notice=true;
+    draw();
+    CHECK(!visible() && ImGui::GetDrawData()->CmdListsCount>0);
+    notice=false;
+    plain=false;
     tap();
     draw();
     CHECK(visible());
@@ -160,6 +186,19 @@ void Run(const char* config) {
                        "ui.menu source=shortcut visible=1 taps=2", "ui.menu source=focus outcome=discarded taps=1"})
         if (occurrences(event) != 1) throw std::runtime_error(event);
     CHECK(occurrences("overlay.frame source=dx12 outcome=submitted") == 2);
+    CHECK(occurrences("overlay.work source=first_idle")>=1);
+    const auto retired=std::find_if(lines.begin(),lines.end(),[](const auto& line) {
+        return line.find("overlay.work source=retire")!=std::string::npos;
+    });
+    CHECK(retired!=lines.end());
+    const auto value=[&](const std::string& field) {
+        const auto pos=retired->find(field);
+        CHECK(pos!=std::string::npos);
+        return std::stoull(retired->substr(pos+field.size()));
+    };
+    CHECK(value(" empty=")>=180 && value(" probe_only=")==1);
+    CHECK(value(" frames=")==value(" empty=")+value(" ui=")+value(" probe_only="));
+    std::cout << *retired << '\n';
     CHECK(occurrences("Menu/Navigation") > 0);
 #ifdef FREECAM_DYNAMIC
     CHECK(occurrences("panel=Features/CameraScenery") > 0);

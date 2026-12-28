@@ -31,6 +31,7 @@ namespace Overlay {
         ComPtr<ID3D12Resource> render_target{};
         D3D12_CPU_DESCRIPTOR_HANDLE  render_target_descriptor{};
         UINT64 fence_value = 0;
+        UINT64 ui_fence = 0;
         CenterProbe center;
     };
 
@@ -55,6 +56,16 @@ namespace Overlay {
     HANDLE g_fence_event{};
     UINT64 g_fence_last_signaled = 0;
 
+    // Only OnPresent and teardown access these under the render mutex.
+    struct Work {
+        UINT64 frames{}, empty{}, ui{}, probes{}, waits{}, waitUs{}, peakUs{};
+        UINT uiIndex{};
+        void Report(const char* source) const {
+            LOG_INFO("overlay.work source=%s frames=%llu empty=%llu ui=%llu probe_only=%llu waits=%llu wait_us=%llu max_wait_us=%llu",
+                source,frames,empty,ui,probes,waits,waitUs,peakUs);
+        }
+    } work;
+
     UINT g_attempts_to_init = 0;
     UINT max_attempts_to_init = 10;
 
@@ -64,8 +75,14 @@ namespace Overlay {
 
     bool WaitForFence(UINT64 value) {
         if (g_fence->GetCompletedValue() >= value) return true;
+        const auto start=FlightTrace::Clock::now();
         if (FAILED(g_fence->SetEventOnCompletion(value, g_fence_event))) return false;
-        return WaitForSingleObject(g_fence_event, 2000) == WAIT_OBJECT_0 && g_fence->GetCompletedValue() >= value;
+        const auto result=WaitForSingleObject(g_fence_event, 2000);
+        const auto us=UINT64(std::chrono::duration_cast<std::chrono::microseconds>(FlightTrace::Clock::now()-start).count());
+        ++work.waits;
+        work.waitUs+=us;
+        if (us>work.peakUs) work.peakUs=us;
+        return result==WAIT_OBJECT_0 && g_fence->GetCompletedValue()>=value;
     }
 
     bool WaitForGPU() {
@@ -88,6 +105,8 @@ namespace Overlay {
 
     void Cleanup() {
         LOG_INFO("Cleaning up overlay...");
+        if (work.frames) work.Report("retire");
+        work={};
         g_memory = {};
         delete[] g_frame_contexts;
         g_frame_contexts = nullptr;
@@ -235,8 +254,11 @@ namespace Overlay {
         if (!UsableFrame(back_buffer_idx, g_buffer_count, back_buffer_idx < g_buffer_count &&
                 g_frame_contexts[back_buffer_idx].render_target.Get())) return false;
         FrameContext* frame_context = &g_frame_contexts[back_buffer_idx];
-        if (!WaitForFence(frame_context->fence_value) || FAILED(frame_context->command_allocator->Reset()) ||
-            FAILED(g_command_list->Reset(frame_context->command_allocator.Get(), nullptr))) return false;
+        const auto complete=frame_context->fence_value;
+        if (complete && !WaitForFence(complete)) return false;
+        frame_context->fence_value=0;
+        Flight::Ticket ticket{};
+        D3D12_RESOURCE_DESC desc{};
         // Pair the latest camera update with this Present before drawing Freecam's UI.
         // A stopped or restarted capture cannot accept a delayed measurement.
         frame_context->center.Resolve(*g_trace);
@@ -252,10 +274,8 @@ namespace Overlay {
             SceneryBudget::control.Observe(SceneryBudget::Now(),budget);
 #endif
             if (id) {
-                const auto d = frame_context->render_target->GetDesc();
-                const auto ticket = g_trace->Present(id, {unsigned(d.Width), d.Height, unsigned(d.Format), budget, link}, now);
-                frame_context->center.Enqueue(*g_trace, ticket, DX12Hook::g_device.Get(), g_command_list.Get(),
-                    frame_context->render_target.Get(), d);
+                desc = frame_context->render_target->GetDesc();
+                ticket = g_trace->Present(id, {unsigned(desc.Width), desc.Height, unsigned(desc.Format), budget, link}, now);
             }
         }
         ImGui_ImplDX12_NewFrame();
@@ -266,25 +286,50 @@ namespace Overlay {
 
         ImGui::Render();
 
+        // Run input, notifications, trace pairing and connector work even
+        // during a clean recording. Only omit an empty GPU submission.
+        auto* data=ImGui::GetDrawData();
+        bool draw=data->CmdListsCount!=0;
+        if (!draw && data->Textures) {
+            for (const auto* texture:*data->Textures)
+                if (texture->Status!=ImTextureStatus_OK) { draw=true; break; }
+        }
+        draw=draw && data->DisplaySize.x>0 && data->DisplaySize.y>0;
+        ++work.frames;
+        if (!draw && !ticket) {
+            if (++work.empty==1) work.Report("first_idle");
+            return true;
+        }
 
-        D3D12_RESOURCE_BARRIER barrier = {};
-        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        barrier.Transition.pResource = frame_context->render_target.Get();
-        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
-        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        // ImGui advances its upload ring only on RenderDrawData. Hidden
+        // frames and probe-only copies decouple that ring from DXGI indices.
+        auto& slot=g_frame_contexts[work.uiIndex%g_buffer_count];
+        if ((draw && slot.ui_fence>complete && !WaitForFence(slot.ui_fence)) ||
+            FAILED(frame_context->command_allocator->Reset()) ||
+            FAILED(g_command_list->Reset(frame_context->command_allocator.Get(), nullptr))) return false;
+        if (ticket)
+            frame_context->center.Enqueue(*g_trace,ticket,DX12Hook::g_device.Get(),g_command_list.Get(),
+                frame_context->render_target.Get(),desc);
+        if (draw) {
+            D3D12_RESOURCE_BARRIER barrier = {};
+            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+            barrier.Transition.pResource = frame_context->render_target.Get();
+            barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+            barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
 
-        ID3D12DescriptorHeap* heaps[] = { g_srv_heap.Get() };
-        g_command_list->ResourceBarrier(1, &barrier);
-        g_command_list->OMSetRenderTargets(1, &frame_context->render_target_descriptor, FALSE, nullptr);
-        g_command_list->SetDescriptorHeaps(1, heaps);
+            ID3D12DescriptorHeap* heaps[] = { g_srv_heap.Get() };
+            g_command_list->ResourceBarrier(1, &barrier);
+            g_command_list->OMSetRenderTargets(1, &frame_context->render_target_descriptor, FALSE, nullptr);
+            g_command_list->SetDescriptorHeaps(1, heaps);
 
-        ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), g_command_list.Get());
+            ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), g_command_list.Get());
 
-        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
-        g_command_list->ResourceBarrier(1, &barrier);
+            barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+            g_command_list->ResourceBarrier(1, &barrier);
+        }
         if (FAILED(g_command_list->Close())) return false;
 
         ID3D12CommandList* lists[] = { g_command_list.Get() };
@@ -292,6 +337,13 @@ namespace Overlay {
         queue->ExecuteCommandLists(1, lists);
         if (FAILED(queue->Signal(g_fence.Get(), ++g_fence_last_signaled))) return false;
         frame_context->fence_value = g_fence_last_signaled;
+        if (draw) {
+            slot.ui_fence=g_fence_last_signaled;
+            ++work.uiIndex;
+            ++work.ui;
+        } else ++work.probes;
+        if (g_fence_last_signaled==1)
+            LOG_INFO("overlay.frame source=dx12 outcome=submitted vertices=%d",data->TotalVtxCount);
         return true;
     }
 
@@ -334,8 +386,7 @@ namespace Overlay {
             g_retirePending = true;
             ++g_attempts_to_init;
         } else {
-            if (g_fence_last_signaled == 1)
-                LOG_INFO("overlay.frame source=dx12 outcome=submitted vertices=%d", ImGui::GetDrawData()->TotalVtxCount);
+            if (work.frames%600==0) work.Report("periodic");
             g_attempts_to_init = 0;
         }
         if (auto* input = Input::GetInstance()) input->Reset();
