@@ -35,6 +35,15 @@ struct Coverage {
     std::atomic<uint64_t> token{};
     std::atomic<unsigned> wanted{};
     unsigned previousSlot{};
+    struct View {
+        float3 eye,player,forward,up;
+        float nearClip,farClip,aspect,fov;
+        unsigned distance;
+        bool close;
+        bool operator==(const View&) const = default;
+    } lastView{};
+    std::atomic<uint64_t> scans{},reused{};
+    uint64_t refresh{},lastReused{};
     static constexpr unsigned MinIndices=9000;
     bool Enabled() const { return !areas.empty(); }
     bool Parse(std::istream& in) {
@@ -118,6 +127,19 @@ struct Coverage {
         reset=reset || !token.load() || previousSlot!=slot;
         previousSlot=slot;
         const auto f=*s.forward,u=*s.up,r=float3::cross(u,f);
+        const View view{*eye,*s.player+*s.origin,f,u,*s.nearPlane,*s.farPlane,*s.aspect,
+            *s.fovRadians,range,(*s.camera-*s.player).lengthSquared()<=625.f};
+        // Reuse the published stamp as-is. Re-stamping without publishing all
+        // the corresponding denied bits would make every draw fail open.
+        if (!reset && view==lastView && ms>=(token.load()>>16) && ms<refresh) {
+            lastReused=ms;
+            ++reused;
+            return 1;
+        }
+        const auto previousStamp=token.load()>>16;
+        lastView=view;
+        refresh=ms+100;
+        ++scans;
         const float y=std::tan(*s.fovRadians*.5f),x=y * *s.aspect;
         const float3 normals[]={f*x+r,f*x-r,f*y+u,f*y-u};
         const auto player=*s.player+*s.origin;
@@ -126,8 +148,9 @@ struct Coverage {
         for(unsigned i=0;i<m.parts.size();i++) {
             auto& p=m.parts[i];
             if(reset) p.hold=0;
+            else if(lastReused>previousStamp && p.hold==previousStamp+300) p.hold=lastReused+300;
             // Keep the player's immediate surroundings intact even at short ranges.
-            bool show=(*s.camera-*s.player).lengthSquared()<=625.f;
+            bool show=view.close;
             for(unsigned k=p.first;k<p.end && !show;k++) {
                 const auto& b=m.boxes[k];
                 auto distance=[&](float3 pos){
@@ -148,10 +171,12 @@ struct Coverage {
                 for(auto n:normals) if(support(n)<0) { show=false;break; }
             }
             if(show) p.hold=ms+300;
+            else if(ms<p.hold) refresh=(std::min)(refresh,p.hold);
             show=show || ms<p.hold;
             count+=show;
             m.counters[i].denied.store(show?0:stamp,std::memory_order_relaxed);
         }
+        lastReused=0;
         wanted=count;
         token.store(stamp,std::memory_order_release);
         return 1;

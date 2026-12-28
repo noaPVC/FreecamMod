@@ -1,4 +1,7 @@
 #include "gui/overlay.h"
+#ifdef FREECAM_DYNAMIC
+#include "core/features/resource_budget.h"
+#endif
 #include "gui/capture/buffers.h"
 #include "gui/capture/scene_probe.h"
 #include "gui/capture/capture_panel.h"
@@ -237,13 +240,23 @@ namespace Overlay {
         // Pair the latest camera update with this Present before drawing Freecam's UI.
         // A stopped or restarted capture cannot accept a delayed measurement.
         frame_context->center.Resolve(*g_trace);
-        if (const auto id = g_trace->CaptureId()) {
+        const auto id = g_trace->CaptureId();
+        auto observer = id;
+#ifdef FREECAM_DYNAMIC
+        if (!observer && SceneryBudget::control.enabled) observer = ~0u;
+#endif
+        if (observer) {
             const auto now = FlightTrace::Clock::now();
-            const auto d = frame_context->render_target->GetDesc();
-            const auto budget = g_memory.Observe(id, DX12Hook::g_swap_chain.Get(), DX12Hook::g_device.Get(), now);
-            const auto ticket = g_trace->Present(id, {unsigned(d.Width), d.Height, unsigned(d.Format), budget, link}, now);
-            frame_context->center.Enqueue(*g_trace, ticket, DX12Hook::g_device.Get(), g_command_list.Get(),
-                frame_context->render_target.Get(), d);
+            const auto budget = g_memory.Observe(observer, DX12Hook::g_swap_chain.Get(), DX12Hook::g_device.Get(), now);
+#ifdef FREECAM_DYNAMIC
+            SceneryBudget::control.Observe(SceneryBudget::Now(),budget);
+#endif
+            if (id) {
+                const auto d = frame_context->render_target->GetDesc();
+                const auto ticket = g_trace->Present(id, {unsigned(d.Width), d.Height, unsigned(d.Format), budget, link}, now);
+                frame_context->center.Enqueue(*g_trace, ticket, DX12Hook::g_device.Get(), g_command_list.Get(),
+                    frame_context->render_target.Get(), d);
+            }
         }
         ImGui_ImplDX12_NewFrame();
         ImGui_ImplWin32_NewFrame();

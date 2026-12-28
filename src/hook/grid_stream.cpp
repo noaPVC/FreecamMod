@@ -2,6 +2,7 @@
 #include "hook/grid_stream.h"
 #include "hook/fog_control.h"
 #include "core/features/grid_policy.h"
+#include "core/features/resource_budget.h"
 #include "utils/windows_lean.h"
 #include "utils/debug.h"
 #include "gui/helpers.h"
@@ -31,6 +32,7 @@ struct Counters {
     std::atomic<uint64_t> ticks{}, activeTicks{}, activeCalls{};
     std::atomic<int> dx{},dz{};
     std::atomic<unsigned> planStatus{};
+    std::atomic<uint64_t> budgetStops{},added{},retired{},comparisons{};
 } stats;
 enum Reason : unsigned { Idle, Interior, Outside, Waiting, Ready, Centered, Shifting, Invalid, Capacity };
 const char* Explain(unsigned why) {
@@ -61,6 +63,22 @@ struct Session {
     uint64_t nextProbe{};
     Id previousTarget{};
     unsigned epoch{};
+    Id inventory[128]{};
+    size_t count{};
+    void Compare(const Id* tiles, size_t n) {
+        // Both inventories are bounded by Inventory. Only compare successful
+        // samples in the same epoch. A tracked ID is not a GPU residency claim.
+        if (count) {
+            unsigned kept=0;
+            for (size_t i=0;i<n;++i)
+                kept+=std::find(inventory,inventory+count,tiles[i])!=inventory+count;
+            ++stats.comparisons;
+            stats.added+=n-kept;
+            stats.retired+=count-kept;
+        }
+        std::copy_n(tiles,n,inventory);
+        count=n;
+    }
 };
 thread_local Session local;
 void ResetArm(unsigned why) {
@@ -172,7 +190,7 @@ bool Select(uintptr_t address, const Point* pos, uint8_t valid, const Requests* 
     stats.valid[index]=valid;
     if (!stats.attached || !valid || !h.count || !stats.lastSample.load()) return false;
     auto epoch=stats.epoch.load();
-    if (local.epoch!=epoch) { local.guard={}; local.epoch=epoch; local.nextProbe=0; local.previousTarget=0; }
+    if (local.epoch!=epoch) { local.guard={}; local.epoch=epoch; local.nextProbe=0; local.previousTarget=0; local.count=0; }
     if (busy.test_and_set()) { ++stats.dropped; return false; }
     auto f=snapshot;
     busy.clear();
@@ -182,6 +200,11 @@ bool Select(uintptr_t address, const Point* pos, uint8_t valid, const Requests* 
     t={address,epoch,f};
     auto& guard=local.guard;
     const bool armed=stats.armed;
+    if (armed && SceneryBudget::control.BlockStream()) {
+        ++stats.budgetStops;
+        ResetArm(Waiting);
+        return false;
+    }
     const bool probe=local.previousTarget!=f.camera || now>=local.nextProbe;
     if (!armed && !probe) return false;
     if (!guard.Stable(f,now)) {
@@ -217,6 +240,7 @@ bool Select(uintptr_t address, const Point* pos, uint8_t valid, const Requests* 
     }
     stats.walked+=h.count;
     if (probe) {
+        local.Compare(tracked,h.count);
         bool present=false;
         for (size_t i=0;i<h.count;++i) present|=tracked[i]==f.camera;
         ++stats.probes;
@@ -276,6 +300,11 @@ XZ* Resolve(void* meta,XZ* result,const Point* pos,XZ* original) {
     stats.lastReady=now;
     stats.reason=armed ? Centered : Ready;
     if (t.changed && armed && f.camera!=f.player) {
+        if (SceneryBudget::control.BlockStream()) {
+            ++stats.budgetStops;
+            ResetArm(Waiting);
+            return original;
+        }
         Requests kept{};
         if (!Read(address+0xd18,kept) || !kept.Covers(t.pins) ||
             !stats.armed || t.epoch!=stats.epoch) {
@@ -313,6 +342,8 @@ void Report(const char* source) {
         source,stats.dx.load(),stats.dz.load(),stats.probes.load(),stats.hits.load(),stats.walks.load(),stats.walked.load(),
         stats.planStatus.load(),stats.planErrors.load(),stats.pinErrors.load(),stats.mismatch.load(),stats.drift.load(),
         active,active?stats.activeTicks.load()*us/active:0.);
+    LOG_INFO("grid.inventory source=%s comparisons=%llu entered=%llu left=%llu budget_stops=%llu",
+        source,stats.comparisons.load(),stats.added.load(),stats.retired.load(),stats.budgetStops.load());
     LOG_INFO("grid.stats source=%s area=%u state=%u armed=%d prepare=%llu project=%llu m60=%u/%u/%u/%u m61=%u/%u/%u/%u eligible=%llu shifted=%llu pins=%u tracked_target=%u rejected=%llu failed=%u dropped=%llu prepare_mean_us=%.2f peak_us=%llu",
         source,stats.area.load(),State(),int(stats.armed.load()),n,stats.project.load(),
         stats.calls[0].load(),stats.projections[0].load(),stats.valid[0].load(),stats.tracked[0].load(),
@@ -408,7 +439,9 @@ void Panel() {
     if (!stats.attached) { ImGui::TextWrapped("Field grid unavailable. Native streaming."); return; }
     ImGui::TextWrapped("Field grid   %s",Explain(State()));
     bool on=stats.armed;
-    ImGui::BeginDisabled(!on && State()!=Ready);
+    const bool blocked=SceneryBudget::control.BlockStream();
+    if (blocked) ImGui::TextWrapped("GPU budget guard active. Re-enable streaming when clear.");
+    ImGui::BeginDisabled(!on && (State()!=Ready || blocked));
     if (ImGui::Checkbox("Stream around camera (test)",&on)) {
         if (on && State()==Ready) stats.armed=true;
         else ResetArm(Waiting);

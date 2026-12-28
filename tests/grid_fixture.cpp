@@ -108,6 +108,14 @@ int Fixture() {
     }
     EXPECT(stats.redirected==shifted);
     EXPECT(stats.activeCalls>=shifted && stats.walked>=2*shifted && stats.probes>6 && stats.hits>0);
+    EXPECT(stats.comparisons>0 && stats.added==0 && stats.retired==0);
+    auto& budget=SceneryBudget::control;
+    budget.Configure(true);
+    obs.camera=float3{256,0,0};
+    obs.cameraTile=Flight::Block{60,49,48,0};
+    tick();
+    EXPECT(!replaced && !stats.armed && stats.budgetStops==1 && output.x==48.5f);
+    budget.Configure(false);
     uint32_t invalid{};
     EXPECT(!Read(uintptr_t(1),invalid) && !Read(UINTPTR_MAX,invalid));
     EXPECT(!Read(uintptr_t(0x00007fffffffffff),invalid));

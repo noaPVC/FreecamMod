@@ -1,5 +1,6 @@
 #pragma once
 #include "core/features/scenery_coverage.h"
+#include "core/features/resource_budget.h"
 #include "utils/debug.h"
 #include "hook/grid_stream.h"
 #include <atomic>
@@ -125,7 +126,7 @@ struct Gate {
     void Sample(const Flight::Observation& s, uint64_t ms) {
         ++updates;
         if (coverage.Enabled()) {
-            const unsigned meters=range.load();
+            const unsigned meters=SceneryBudget::control.Range(range.load(),ms);
             const auto prior=coverage.token.load();
             const bool reset=restart.exchange(false) || ms-previous>Expiry || lastRange!=meters ||
                 (s.origin && (origin-*s.origin).lengthSquared()>.25f);
@@ -147,7 +148,7 @@ struct Gate {
             restart = true;
             return Publish(ms, Reason::Area);
         }
-        const unsigned meters = range.load();
+        const unsigned meters = SceneryBudget::control.Range(range.load(),ms);
         if (restart.exchange(false) || ms - previous > Expiry || lastRange != meters ||
             (origin - *s.origin).lengthSquared() > .25f) profile.scene.Reset();
         previous = ms;
@@ -186,6 +187,8 @@ struct Gate {
         const auto s = Read(Now());
         const auto n = updates.load();
         if (coverage.Enabled()) {
+            LOG_INFO("coverage.work source=%s scans=%llu reused=%llu effective_m=%u",source,
+                coverage.scans.load(),coverage.reused.load(),SceneryBudget::control.Range(range.load(),Now()));
             auto* area=coverage.Active(coverage.token.load());
             auto id=area?area->block:Flight::Block{};
             LOG_INFO("coverage.state source=%s map=m%02u_%02u_%02u_%02u expanded=%u assets=%u models=%zu requested=%u layouts=%zu",

@@ -12,6 +12,14 @@ inline void Panel() {
         ImGui::TextWrapped("Filter unavailable. The map overlay stays visible.");
         return;
     }
+    auto& budget=SceneryBudget::control;
+    bool adaptive=budget.enabled;
+    if (ImGui::Checkbox("Adapt to GPU budget",&adaptive)) budget.Configure(adaptive);
+    ImHelpers::Tooltip("Reduces extra scenery range under pressure. Critical or missing data disarms camera streaming.");
+    if (adaptive) {
+        const auto ms=Now();
+        ImGui::TextWrapped("%s   Effective range %u m",SceneryBudget::Label(budget.Read(ms)),budget.Range(gate.range.load(),ms));
+    }
 #ifdef FREECAM_GRID
     Grid::Panel();
 #endif
