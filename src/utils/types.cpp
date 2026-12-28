@@ -137,10 +137,11 @@ Quaternion EulerAngles::toQuaternion() const {
     float cr = std::cos(roll * 0.5f);
     float sr = std::sin(roll * 0.5f);
 
+    // Match toEuler and the manual camera basis: yaw (Y), pitch (X), then roll (Z).
     Quaternion q;
     q.w = cp * cy * cr + sp * sy * sr;
-    q.x = sp * cy * cr - cp * sy * sr;
-    q.y = cp * sy * cr + sp * cy * sr;
+    q.x = sp * cy * cr + cp * sy * sr;
+    q.y = cp * sy * cr - sp * cy * sr;
     q.z = cp * cy * sr - sp * sy * cr;
     return q;
 }

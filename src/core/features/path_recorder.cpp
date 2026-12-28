@@ -3,56 +3,58 @@
 #include "core/events.h"
 #include "utils/debug.h"
 
-void PathRecorder::Record() {
-    isRecording ? EndRecord() : StartRecord();
+void PathRecorder::Record(const char* source) {
+    isRecording ? EndRecord(source) : StartRecord(source);
     EventBus::Emit(Event::Record{ .isEnabled = isRecording });
 }
 
-void PathRecorder::PlayRecord() {
-    isPlaying ? EndPlay() : StartPlay();
+void PathRecorder::PlayRecord(const char* source) {
+    isPlaying ? EndPlay(source) : StartPlay(source);
 }
 
-void PathRecorder::StartRecord() {
-    if (isPlaying) return;
-    LOG_INFO("Recording started");
+void PathRecorder::StartRecord(const char* source) {
+    if (isPlaying) {
+        LOG_WARN("recorder.reject source=%s reason=replaying", source);
+        return;
+    }
+    LOG_INFO("recorder.start source=%s channel_capacity=%zu", source, positions.MAX_FRAMES);
+    started = std::chrono::steady_clock::now();
     Clear();
     isRecording = true;
 }
 
-void PathRecorder::EndRecord() {
-    LOG_INFO("Recording Ended:");
-    LOG_INFO("\tTotal frames recorded: %d", framesRecorded);
-    LOG_INFO("\tPositions recorded: %zu frames = %zu bytes",
-        positions.framesData.size(), positions.framesData.size() * sizeof(float3)
-    );
-    LOG_INFO("\tRotations recorded: %zu frames = %zu bytes",
-        rotations.framesData.size(), rotations.framesData.size() * sizeof(Quaternion)
-    );
-    LOG_INFO("\tFOVs recorded: %zu frames = %zu bytes",
-        fovs.framesData.size(), fovs.framesData.size() * sizeof(float)
-    );
+void PathRecorder::EndRecord(const char* reason) {
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const size_t dropped = positions.dropped + rotations.dropped + fovs.dropped;
+    LOG_INFO("recorder.stop reason=%s frames=%d seconds=%.3f positions=%zu rotations=%zu fovs=%zu dropped=%zu",
+        reason, framesRecorded, seconds, positions.framesData.size(), rotations.framesData.size(),
+        fovs.framesData.size(), dropped);
+    if (dropped) LOG_WARN("recorder.incomplete reason=channel_capacity dropped=%zu", dropped);
 
     isRecording = false;
 }
 
-void PathRecorder::StartPlay() {
-    LOG_INFO("Recording play started");
+void PathRecorder::StartPlay(const char* source) {
     if (isRecording) {
-        EndRecord();
+        EndRecord("replay");
     }
 
     if (!framesRecorded) {
-        LOG_INFO("Replay is empty");
+        LOG_WARN("replay.reject source=%s reason=empty", source);
         return;
     }
 
+    LOG_INFO("replay.start source=%s requested=%d", source, framesRecorded);
+    started = std::chrono::steady_clock::now();
     framesPlayed = 0;
     isPlaying = true;
     EventBus::Emit(Event::PlayRecord{ .isEnabled = true });
 }
 
-void PathRecorder::EndPlay() {
-    LOG_INFO("Recording play ended");
+void PathRecorder::EndPlay(const char* reason) {
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    LOG_INFO("replay.stop reason=%s requested=%d observed=%d seconds=%.3f fps=%.2f", reason,
+        framesRecorded, framesPlayed, seconds, seconds > 0 ? framesPlayed / seconds : 0.0);
     isPlaying = false;
     framesPlayed = 0;
 
@@ -78,7 +80,7 @@ void PathRecorder::PlayNextFrame(GameData::Camera* camera) {
     ++framesPlayed;
 
     if (framesPlayed >= framesRecorded) {
-        EndPlay();
+        EndPlay("complete");
     }
 }
 

@@ -28,11 +28,15 @@ namespace GameData {
 			const float3 u = up();
 			const float3 f = forward();
 
-			const float yaw = std::atan2(f.x, f.z);
-			const float pitch = std::asin(-f.y);
-			const float roll = std::atan2(-r.y, u.y);
-
-			return EulerAngles(yaw, pitch, roll);
+			// WriteRotation gives positive right.y for positive roll. At a pole
+			// only the combined heading is observable. Preserve the equivalent
+			// zero-roll representation of a deliberately leveled past-pole view.
+			const float h = std::hypot(f.x, f.z);
+			if (h <= 1e-6f)
+				return {std::atan2(-r.z, r.x), std::atan2(-f.y, h), 0.f};
+			if (r.y == 0.f && u.y < 0.f)
+				return {std::atan2(-r.z, r.x), std::atan2(-f.y, u.y), 0.f};
+			return {std::atan2(f.x, f.z), std::atan2(-f.y, h), std::atan2(r.y, u.y)};
 		}
 	};
 

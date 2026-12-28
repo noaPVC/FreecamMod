@@ -50,6 +50,9 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_BINARY_DIR}/generated
 option(FREECAM_BUILD_TESTS "Build offline camera playback tests" OFF)
 if(FREECAM_BUILD_TESTS)
     enable_testing()
+    add_executable(FreecamMotionTests tests/motion_test.cpp src/utils/types.cpp)
+    target_include_directories(FreecamMotionTests PRIVATE src)
+    add_test(NAME shot-motion COMMAND FreecamMotionTests)
     add_executable(FreecamPlaybackTests
         tests/playback.cpp
         src/core/features/path_recorder.cpp
