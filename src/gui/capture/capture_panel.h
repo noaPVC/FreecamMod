@@ -48,11 +48,13 @@ class Control {
     Size requested{};
     std::atomic<bool> monitoring{false}, panel{false};
     uint64_t serial{};
+    float previousRatio{};
     Stamp nextObserve{},nextPump{};
     std::atomic<unsigned> skipped{};
 public:
     void Present(IDXGISwapChain* chain) {
-        if(!chain || (!monitoring && !panel.exchange(false))) return;
+        auto& projection=CaptureProjection::control;
+        if(!chain || (!monitoring && !panel.exchange(false) && !projection.fit)) return;
         const auto now=Clock::now();
         if(now<nextObserve) return;
         nextObserve=now+std::chrono::milliseconds(200);
@@ -65,12 +67,25 @@ public:
         if(!lock){++skipped;return;}
         last={reinterpret_cast<uintptr_t>(d.OutputWindow),{int(size.Width),int(size.Height)},
               d.Windowed!=FALSE,++serial,now};
+        // An existing ultrawide buffer can already match the client. Never
+        // require a window resize just to use that observed aspect.
+        if (projection.fit && last.id && ValidSize(last.buffer))
+            projection.Observe(last.buffer.w,last.buffer.h,projection.Now());
+        else projection.buffer=0;
     }
     void Pump() {
-        if(!monitoring) return;
+        auto& projection=CaptureProjection::control;
+        if(!monitoring && !projection.fit && !previousRatio) return;
         const auto now=Clock::now();
         if(now<nextPump) return;
         nextPump=now+std::chrono::milliseconds(60);
+        const float ratio=projection.fit?projection.Ratio(projection.Now()):0.f;
+        if (previousRatio!=ratio) {
+            previousRatio=ratio;
+            LOG_INFO("capture.projection source=worker buffer_ratio=%.4f applied=%u rejected=%u",ratio,
+                projection.applied.load(),projection.rejected.load());
+        }
+        if(!monitoring) return;
         Target t;
         Size custom{};
         int cmd;
@@ -81,12 +96,6 @@ public:
         session.Update(windows,t,now,cmd,custom);
         std::lock_guard lock(guard);
         view=session.View();
-        const float aspect=(view.stage==Stage::Confirm || view.stage==Stage::Active)
-            ? float(view.request.w)/view.request.h : 0.f;
-        auto& projection=CaptureProjection::control;
-        if (projection.confirmedAspect.exchange(aspect)!=aspect)
-            LOG_INFO("capture.projection source=worker verified_ratio=%.4f applied=%u rejected=%u",aspect,
-                projection.applied.load(),projection.rejected.load());
         if(view.stage==Stage::Ready && command==int(Command::None)) {
             monitoring=false;
             LOG_INFO("capture.idle skipped=%u",skipped.exchange(0));
@@ -94,7 +103,7 @@ public:
     }
     void Shutdown() {
         auto& projection=CaptureProjection::control;
-        projection.confirmedAspect=0; projection.closeUp=false; projection.fit=false;
+        projection.buffer=0; projection.closeUp=false; projection.fit=false;
         LOG_INFO("capture.projection source=unload applied=%u rejected=%u",projection.applied.load(),projection.rejected.load());
         session.Shutdown(windows,Clock::now()); monitoring=false;
     }
@@ -121,11 +130,12 @@ public:
         auto& lens=CaptureProjection::control;
         if (lens.supported) {
             bool fit=lens.fit,nearShot=lens.closeUp;
-            const bool fitEdit=ImGui::Checkbox("Fit Freecam to verified size",&fit);
-            ImHelpers::Tooltip("Use this aspect ratio on the debug camera during a confirmed resize. Game letterboxing may remain.");
+            const bool fitEdit=ImGui::Checkbox("Fit Freecam to current buffer",&fit);
+            ImHelpers::Tooltip("Match the current DXGI aspect even without a resize. Game letterboxing may remain.");
             const bool nearEdit=ImGui::Checkbox("Close-up clipping (2 cm)",&nearShot);
             ImHelpers::Tooltip("Reduces near clipping. Character transparency and fade effects are separate.");
             if(fitEdit || nearEdit) {
+                if(fitEdit) lens.buffer=0;
                 lens.fit=fit; lens.closeUp=nearShot;
                 LOG_INFO("capture.projection source=menu fit=%d near=%d applied=%u rejected=%u",fit,nearShot,
                     lens.applied.load(),lens.rejected.load());

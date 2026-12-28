@@ -119,7 +119,13 @@ int main() try {
     std::memcpy(debug.pad3,original,sizeof(original));
     CaptureProjection::Control lens;
     lens.fit=lens.closeUp=true;
-    lens.confirmedAspect=3440.f/1440;
+    lens.Observe(3440,1440,100);
+    CHECK(lens.Ratio(99)==0 && lens.Ratio(1600)==3440.f/1440 && lens.Ratio(1601)==0);
+    lens.Observe(8192,4050,101);
+    CHECK(lens.Ratio(102)==8192.f/4050);
+    lens.Observe(8193,4050,103);
+    CHECK(lens.Ratio(104)==0);
+    lens.Observe(3440,1440,lens.Now());
     CHECK(!lens.Apply(debug));
     lens.supported=true;
     CHECK(lens.Apply(debug));
