@@ -1,5 +1,6 @@
 #ifdef FREECAM_GRID
 #include "hook/grid_stream.h"
+#include "hook/fog_control.h"
 #include "core/features/grid_policy.h"
 #include "utils/windows_lean.h"
 #include "utils/debug.h"
@@ -321,6 +322,7 @@ void Report(const char* source) {
 }
 }
 void Sample(const Flight::Observation& s) {
+    Fog::Camera(s.camera && s.player && s.playerBlock && !s.readFailed);
     if (!stats.attached) return;
     if (busy.test_and_set()) { ++stats.dropped; return; }
     const auto now=GetTickCount64();
@@ -346,11 +348,13 @@ void Sample(const Flight::Observation& s) {
     busy.clear();
 }
 void Stop() {
+    Fog::Stop();
     ResetArm(Idle);
     stats.area=0;
     stats.lastSample=0;
 }
 void Pump() {
+    Fog::Pump();
     if (!stats.attached) return;
     const auto now=GetTickCount64();
     const auto sample=stats.lastSample.load(),ready=stats.lastReady.load();
@@ -369,6 +373,7 @@ void Pump() {
 void Attach() {
     if (stats.attached) return;
     base=uintptr_t(GetModuleHandleW(nullptr));
+    Fog::Attach(base);
     if (!Compatible()) { LOG_WARN("grid.attach result=unsupported fallback=native"); return; }
     auto install=[](unsigned i,uintptr_t rva,auto target,auto& saved) {
         auto address=reinterpret_cast<void*>(base+rva);
@@ -388,6 +393,7 @@ void Attach() {
     LOG_INFO("grid.attach result=observe probe_ms=250 revision=2 build=ww2720 limit_m=768 expiry_ms=200 stable_updates=30 request_limit=28");
 }
 void Detach() {
+    Fog::Detach();
     if (stats.attached.exchange(false)) { Stop(); Report("detach"); }
     for (int i=1;i>=0;--i) if (hooks[i]) {
         auto result=MH_RemoveHook(hooks[i]);

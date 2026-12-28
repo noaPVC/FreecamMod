@@ -88,7 +88,13 @@ if(FREECAM_BUILD_TESTS)
         add_executable(FreecamGridTests tests/grid_test.cpp)
         target_include_directories(FreecamGridTests PRIVATE src)
         add_test(NAME grid-policy COMMAND FreecamGridTests)
-        add_executable(FreecamGridFixture tests/grid_fixture.cpp src/core/features/flight_observation.cpp
+        add_executable(FreecamFogFixture tests/fog_fixture.cpp src/core/features/flight_observation.cpp
+            src/utils/debug.cpp src/utils/types.cpp)
+        target_compile_definitions(FreecamFogFixture PRIVATE FREECAM_GRID FREECAM_DYNAMIC)
+        target_include_directories(FreecamFogFixture PRIVATE src)
+        target_link_libraries(FreecamFogFixture PRIVATE extern::all Version)
+        add_test(NAME fog-control COMMAND FreecamFogFixture)
+        add_executable(FreecamGridFixture tests/grid_fixture.cpp src/hook/fog_control.cpp src/core/features/flight_observation.cpp
             src/utils/debug.cpp src/utils/types.cpp)
         target_compile_definitions(FreecamGridFixture PRIVATE FREECAM_GRID FREECAM_DYNAMIC)
         target_include_directories(FreecamGridFixture PRIVATE src)
