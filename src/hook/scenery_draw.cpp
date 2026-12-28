@@ -81,7 +81,21 @@ void STDMETHODCALLTYPE BindVertex(List* list, Id first, Id n, const Vertex* v) {
     vertex(list, first, n, v);
 }
 bool Filter(List* list, Id count, Id instances, Id start, INT base, Id instance) {
-    if (count < 9000 || !gate.ready.load(std::memory_order_acquire)) return false;
+    if (count < 3000 || !gate.ready.load(std::memory_order_acquire)) return false;
+    auto& p=gate.terrain;
+    if (const auto stamp=p.stamp.load(std::memory_order_relaxed)) {
+        for (unsigned i=0;i<p.layouts.size();++i) {
+            const auto& shape=p.layouts[i];
+            if (count!=shape.indices) continue;
+            const auto* b=Lookup(list);
+            if (Now()-stamp>Expiry) ++p.expired;
+            else if (!b || !b->ibStart || b->vbStart<=b->ibStart || instances!=1 || start || base || instance ||
+                     !shape.Packed(b->ib,b->width,b->vb,b->stride,b->vbStart-b->ibStart)) ++p.rejected;
+            else ++p.matches[i];
+            break;
+        }
+    }
+    if (count < 9000) return false;
     if (gate.coverage.Enabled()) {
         auto& db=gate.coverage;
         const auto stamp=db.token.load(std::memory_order_acquire);
@@ -206,6 +220,13 @@ void Configure(const std::filesystem::path& dir) {
     gate.configured = build == Flight::Build::Ww2720 && !ec &&
         (automatic ? gate.coverage.Load(file) : gate.profile.Load(dir));
     if (automatic || ec) {
+        ec.clear();
+        const auto terrain=dir/"terrain.txt";
+        if (gate.configured && std::filesystem::exists(terrain,ec)) {
+            const bool ok=gate.terrain.Load(terrain);
+            LOG_INFO("terrain.load source=profile result=%s levels=3 expiry_ms=%llu elapsed_ms=%.2f",
+                ok?"ok":"ignored",Expiry,std::chrono::duration<double,std::milli>(Clock::now()-start).count());
+        } else if (ec) LOG_WARN("terrain.load source=profile result=unavailable error=%d",ec.value());
         const auto& db=gate.coverage;
         LOG_INFO("coverage.load source=profile result=%s maps=%zu expanded=%u assets=%u models=%u layouts=%u boxes=%u elapsed_ms=%.2f",
             gate.configured.load()?"ok":"unavailable",db.areas.size(),db.expanded,db.assets,db.pieces,db.layouts,

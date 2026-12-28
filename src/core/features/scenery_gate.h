@@ -36,6 +36,51 @@ struct Shape {
         return step == stride && bytes == vertices * stride;
     }
 };
+// A field inventory hit does not say which terrain mesh reached DirectX.
+// Compare only three known single-mesh layouts, never suppress or replace them.
+struct TerrainProbe {
+    Flight::Block tile{};
+    std::array<Shape,3> layouts{};
+    std::atomic<uint64_t> stamp{},samples{},rejected{},expired{};
+    std::atomic<uint64_t> matches[3]{};
+    bool Load(const std::filesystem::path& path) {
+        tile={};
+        std::ifstream in(path,std::ios::binary|std::ios::ate);
+        if (!in || in.tellg()<=0 || in.tellg()>512) return false;
+        in.seekg(0);
+        in.imbue(std::locale::classic());
+        std::string magic;
+        unsigned area,x,z;
+        if (!(in>>magic>>area>>x>>z) || magic!="FCTERRAIN1" || area!=60 ||
+            x<32 || x>=64 || z<28 || z>=64) return false;
+        unsigned prior=3000001;
+        for (auto& p:layouts) {
+            if (!(in>>p.indices>>p.vertices>>p.stride) || p.indices>=prior || p.indices<3000 ||
+                p.indices%3 || p.vertices<3 || p.vertices>=65535 ||
+                p.stride<12 || p.stride>128 || p.stride%4) return false;
+            prior=p.indices;
+        }
+        in>>std::ws;
+        if (!in.eof()) return false;
+        tile={60,uint8_t(x),uint8_t(z),0};
+        return true;
+    }
+    void Sample(const Flight::Observation& s,uint64_t ms) {
+        if (!tile.area) return;
+        const bool active=!s.readFailed && s.mapStatus==Flight::MapStatus::Estimated &&
+            s.cameraTile==tile && s.playerBlock && s.playerBlock->area==tile.area && s.camera && s.player;
+        if (active) ++samples;
+        stamp=active?ms:0;
+    }
+    void Report(const char* source) const {
+        if (!tile.area) return;
+        const auto ms=stamp.load();
+        LOG_INFO("terrain.draw source=%s tile=m60_%02u_%02u_00 active=%d samples=%llu small=%llu medium=%llu large=%llu rejected=%llu expired=%llu",
+            source,unsigned(tile.x),unsigned(tile.z),int(ms && Now()-ms<=Expiry),samples.load(),
+            matches[0].load(),matches[1].load(),matches[2].load(),rejected.load(),expired.load());
+    }
+};
+
 struct Profile {
     Flight::Scenery scene;
     std::array<Shape, Limit> parts{};
@@ -89,6 +134,7 @@ inline const char* Label(Reason r) {
 struct Gate {
     Profile profile;
     Coverage coverage;
+    TerrainProbe terrain;
     std::atomic<bool> ready{}, configured{};
     std::atomic<Mode> mode{Mode::Follow};
     std::atomic<unsigned> range{350};
@@ -116,6 +162,7 @@ struct Gate {
     }
     void StopCamera() {
         restart = true;
+        terrain.stamp=0;
         coverage.Stop();
 #ifdef FREECAM_GRID
         Grid::Stop();
@@ -125,6 +172,7 @@ struct Gate {
     }
     void Sample(const Flight::Observation& s, uint64_t ms) {
         ++updates;
+        terrain.Sample(s,ms);
         if (coverage.Enabled()) {
             const unsigned meters=SceneryBudget::control.Range(range.load(),ms);
             const auto prior=coverage.token.load();
@@ -184,6 +232,7 @@ struct Gate {
         return true;
     }
     void Report(const char* source) const {
+        terrain.Report(source);
         const auto s = Read(Now());
         const auto n = updates.load();
         if (coverage.Enabled()) {

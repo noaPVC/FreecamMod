@@ -11,6 +11,28 @@ namespace fs = std::filesystem;
 void Camera() {
     const auto dir = fs::current_path() / "dynamic-fixture";
     fs::create_directories(dir);
+    auto checkTerrain=[&](const char* body){
+        std::ofstream(dir/"terrain.txt") << body;
+        return gate.terrain.Load(dir/"terrain.txt");
+    };
+    CHECK(!checkTerrain("FCTERRAIN1 60 44 52 34875 6092 28 16599 3046 28"));
+    CHECK(!checkTerrain("FCTERRAIN1 60 44 52 34875 6092 28 16599 3046 28 16599 1529 28"));
+    CHECK(!checkTerrain("FCTERRAIN1 60 44 52 34875 6092 28 16599 3046 28 7461 1529 28 x"));
+    CHECK(!checkTerrain("FCTERRAIN1 60 44 52 34875 6092 28 16599 3046 28 7461 1529 29"));
+    CHECK(!gate.terrain.tile.area);
+    CHECK(checkTerrain("FCTERRAIN1 60 44 52 34875 6092 28 16599 3046 28 7461 1529 28"));
+    Flight::Observation field;
+    field.mapStatus=Flight::MapStatus::Estimated;
+    field.playerBlock=Flight::Block{60,47,51,0};
+    field.player=field.camera=float3{};
+    gate.terrain.Sample(field,500);
+    CHECK(!gate.terrain.stamp);
+    field.cameraTile=gate.terrain.tile;
+    gate.terrain.Sample(field,501);
+    CHECK(gate.terrain.stamp==501);
+    field.readFailed=true;
+    gate.terrain.Sample(field,502);
+    CHECK(!gate.terrain.stamp && gate.terrain.samples==1);
     std::ofstream(dir / "scenery.txt") << "FCVIS1 15 0 0 0 175 2\nm1_1 1\n-1 -1 5 1 1 10\nm2_2 1\n-1 -1 -10 1 1 -5\n";
     auto write = [&](const char* body) {
         std::ofstream(dir / "dynamic.txt") << "FCGATE1 175 2 40 48 520 5\nm1_1 180756 30690 36\n" << body;
@@ -32,7 +54,7 @@ void Camera() {
     s.aspect = 1.7778f;
     s.fovRadians = .84f;
     s.nearPlane = .05f;
-    s.farPlane = 10000;
+    s.farPlane = 10000.f;
     gate.Sample(s, 1000);
     CHECK(!gate.Suppress(1,1000) && gate.Suppress(2,1000));
     s.forward = float3{0,0,-1};
@@ -105,7 +127,7 @@ void AutoCamera() {
     a.playerBlock=Flight::Block{15,0,0,0};
     a.player=float3{100,0,0}; a.origin=a.camera=float3{};
     a.forward=float3{0,0,1}; a.up=float3{0,1,0};
-    a.aspect=1.77f; a.fovRadians=.84f; a.nearPlane=.05f; a.farPlane=5000;
+    a.aspect=1.77f; a.fovRadians=.84f; a.nearPlane=.05f; a.farPlane=5000.f;
     gate.range=100; gate.Sample(a,3000);
     auto& db=gate.coverage;
     auto* area=db.Active(db.token.load());
@@ -267,6 +289,8 @@ void Render() {
     ComPtr<ID3D12QueryHeap> query;
     CHECK(SUCCEEDED(device->CreateQueryHeap(&desc,IID_PPV_ARGS(&query))));
     gate.configured = true;
+    gate.terrain.tile={60,44,52,0};
+    gate.terrain.layouts[0]=tag;
     gate.profile.parts[0] = tag;
     gate.profile.count = 1;
     CHECK(MH_Initialize() == MH_OK);
@@ -304,12 +328,15 @@ void Render() {
             a.playerBlock=Flight::Block{15,0,0,0};
             a.player=float3{100,0,0}; a.origin=a.camera=float3{};
             a.forward=float3{0,0,1}; a.up=float3{0,1,0};
-            a.aspect=1.77f; a.fovRadians=.84f; a.nearPlane=.05f; a.farPlane=5000;
+            a.aspect=1.77f; a.fovRadians=.84f; a.nearPlane=.05f; a.farPlane=5000.f;
             gate.range=i==11?350:100;
             gate.Sample(a,Now());
             if(i==14) gate.mode=Mode::Pass;
             if(i==15) gate.StopCamera();
         }
+        // Use the same packed buffer for one match, two invalid offsets
+        // and a stale camera. Statistics must not change any GPU query.
+        if (i>=6 && i<=9) gate.terrain.stamp=Now()-(i==7?500:0);
         list->DrawIndexedInstanced(tag.indices,1,0,0,0);
         list->EndQuery(query.Get(), type, i);
     }
@@ -331,10 +358,16 @@ void Render() {
     results->Unmap(0,nullptr);
     Detach();
     CHECK(MH_Uninitialize() == MH_OK);
+    CHECK(gate.terrain.matches[0]==1 && gate.terrain.rejected==2 && gate.terrain.expired==1);
+    CHECK(!gate.terrain.stamp);
     CHECK(ok && gate.checked == n-2 && gate.rejected == 3 && gate.rejectedFlags == 96);
     CHECK(gate.hidden == 4 && gate.matched == 11 && gate.packed == 6 && gate.separate == 5);
     Logger::Drain();
     auto lines = Logger::GetLogLines();
+    CHECK(std::any_of(lines.begin(), lines.end(), [](const auto& line) {
+        return line.find("terrain.draw source=detach")!=std::string::npos &&
+            line.find("small=1 medium=0 large=0 rejected=2 expired=1")!=std::string::npos;
+    }));
     CHECK(std::any_of(lines.begin(), lines.end(), [](const auto& line) {
         return line.find("dynamic.layout source=detach packed16=6 separate=5 width=2 offset_bytes=361520") != std::string::npos;
     }));

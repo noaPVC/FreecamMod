@@ -368,6 +368,23 @@ Build a separate layer with -CloseFade Player for a single camera fade row (100)
 
 On a Forbidden Lands West replay a 307 ms gap was enough to lose the 200 ms freshness check. Budget headroom alone cannot exclude stalls. The guard counts elapsed time spent in intervals of 40 ms or more as well as their frequency. Half a window spent in long intervals counts as a bad window. Check scenery.budget slow_ms, grid.stop total, last and age_ms. The last cause persists across native probes until another stop. The panel reports unexpected stops while unarmed. Re-enable only after a stable grid and normal frame timing. Test with the grid fixture and verify the stop message fits at high DPI. A tracked tile is an inventory entry, not proof of visible geometry.
 
+### Grid5 field observations
+
+The Forbidden Lands West replay ran offline twice at 3440 x 1440, with 16:9 camera framing, default quality settings for this session, fog at 0, the snow mist layer, player-only freeze, movement lock and center measurements. GPU adaptation was off. The seven camera holds matched. The character stayed stationary during each playback but the two starting positions differed by 1.13 m. Lighting and local mist varied. Two additional trials that stopped streaming after long stalls are excluded from this comparison.
+
+| West flight | Playback samples | Median / p95 / p99 gap (ms) | Max (ms) | Above 50 ms | Peak local MiB |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 0002 native | 5024 | 16.67 / 17.65 / 18.94 | 99.02 | 2 | 4297 |
+| 0005 camera | 5018 | 16.67 / 17.57 / 18.65 | 113.61 | 3 | 4338 |
+
+At the far hold, terrain tile m60_44_52_00 was absent from the native inventory and tracked with camera streaming at 734.9 m horizontal separation. The bracketing log readings recorded 3,923 shifted selections, nine player pins, 21 arrivals and 21 departures from the sampled inventory, returning to 25 entries. There were no rejected shifts, pin errors or dropped snapshots in that interval. Fine bridge detail remained unresolved. Neither a speedup nor actual GPU eviction follows from these counters. The test ended with fog reset to 50 and all freeze and lock requests cleared.
+
+### Terrain detail diagnostic
+
+For a single field tile run tools/coverage/Measure-Terrain.ps1 with -Smithbox, -Layers in mod priority order including the game directory, -X 44 -Z 52. Put just the JSON profile string in the optional terrain.txt beside coverage.txt and retain the input hashes in the launcher manifest. The probe accepts one single-mesh terrain piece with three descending index counts. A missing file disables it. A malformed file logs terrain.load and leaves coverage available.
+
+Compare terrain.draw counter deltas on matched, stationary camera holds. Each sample requires the estimated camera tile. Small refers to the smallest physical tile and the densest mesh. Medium and large are coarser parent variants. The DX12 test requires a 16-bit packed layout, exact buffer sizes and a single instance. It preserves the submitted draw. Rejected counts include unrelated draws with the same index count. Expired counts indicate a stale camera. Multiple passes can draw the same terrain. These are layout observations only. They cannot establish texture quality, bridge detail, resource residency or the final visible pixels. Run dynamic-camera and dynamic-render, then verify both native and shifted field selection in game.
+
 ### Playback transport
 
 In Sequencer > Playback select Once, Loop, Ping-pong or Reverse once before Play. Speed ranges from 0.1 to 4 times normal. Start hold pins the first pose for up to 10 seconds at the start of a run. Pause and resume preserve ping-pong direction. Seeking resets it. Reset playback restores the original behavior. These are session settings. FCSEQ files and channel easing are unchanged. Loops can jump if the first and last poses differ.
