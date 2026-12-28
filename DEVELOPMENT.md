@@ -50,7 +50,7 @@ ctest --test-dir build/director-tests -C Release --output-on-failure
 git diff --check
 ```
 
-The test executables compile production code and use synthetic camera and settings structures. No game, mod DLL or hooks run. Inspect `build/director-tests/Testing/Temporary/LastTest.log`, `evidence/<case>-<process>/` and `fixtures/Release/Freecam/` under the test build. The last folder contains a generated keybinding fixture. Exclude all test output from packages.
+The test executables compile production code and use synthetic camera and settings structures. No game, mod DLL or hooks run. Inspect `build/director-tests/Testing/Temporary/LastTest.log`, `evidence/<case>-<process>-<clock tick>/` (see test.evidence in the test log) and `fixtures/Release/Freecam/` under the test build. The last folder contains a generated keybinding fixture. Exclude all test output from packages.
 
 ## Director controls and diagnostics
 

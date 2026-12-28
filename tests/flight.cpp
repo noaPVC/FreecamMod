@@ -1608,8 +1608,15 @@ int main(int argc, char** argv) {
             // As in the keyboard case, Config owns the fixture logger.
             DirectorTest(test, {}, argv[2]);
         } else {
-            const auto dir = fs::current_path() / "evidence" / std::format("{}-{}", test, GetCurrentProcessId());
-            CHECK(fs::create_directories(dir));
+            // Windows recycles PIDs. Keep previous evidence intact and claim
+            // the new directory atomically even during parallel CTest runs.
+            const auto run=std::chrono::steady_clock::now().time_since_epoch().count();
+            const auto root=fs::current_path()/"evidence";
+            const auto name=std::format("{}-{}-{}",test,GetCurrentProcessId(),run);
+            const auto dir=root/name;
+            if (!fs::create_directories(dir))
+                throw std::runtime_error("Evidence directory already exists: "+name);
+            std::printf("test.evidence source=fixture run=%s\n",name.c_str());
             Logger::InitFile(dir, "offline-test");
             if (test == "movement-lock") MovementLock(dir);
             else if (test == "mixed-rotation") MixedRotation();
