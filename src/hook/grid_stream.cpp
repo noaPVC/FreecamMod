@@ -34,6 +34,9 @@ struct Counters {
     std::atomic<unsigned> planStatus{};
     std::atomic<uint64_t> lastStop{}, stops{};
     std::atomic<uint64_t> budgetStops{},added{},retired{},comparisons{};
+    std::atomic<bool> compact{}, holding{};
+    std::atomic<uint64_t> holds{}, fallback{}, unavailable{};
+    std::atomic<unsigned> small{}, medium{}, large{};
 } stats;
 enum Reason : unsigned { Idle, Interior, Outside, Waiting, Ready, Centered, Shifting, Invalid, Capacity };
 const char* Explain(unsigned why) {
@@ -56,13 +59,15 @@ struct Ticket {
     unsigned epoch{};
     Frame frame{};
     Requests pins{};
-    bool changed{};
+    bool changed{}, hold{};
 };
 struct Session {
     Ticket ticket{};
     Guard guard{};
     uint64_t nextProbe{};
     Id previousTarget{};
+    Id compactTarget{};
+    bool holding{}, lost{};
     unsigned epoch{};
     Id inventory[128]{};
     size_t count{};
@@ -79,6 +84,12 @@ struct Session {
         }
         std::copy_n(tiles,n,inventory);
         count=n;
+        unsigned levels[3]{};
+        for(size_t i=0;i<n;++i) {
+            const auto level=tiles[i]&15;
+            if(level<3) ++levels[level];
+        }
+        stats.small=levels[0]; stats.medium=levels[1]; stats.large=levels[2];
     }
 };
 thread_local Session local;
@@ -108,6 +119,7 @@ void ResetArm(unsigned why,StopCause cause,uint64_t age=0) {
         ++stats.stops;
     }
     stats.lastReady=0;
+    stats.holding=false;
     stats.reason=why;
     ++stats.epoch;
 }
@@ -214,7 +226,7 @@ bool Select(uintptr_t address, const Point* pos, uint8_t valid, const Requests* 
     stats.valid[index]=valid;
     if (!stats.attached || !valid || !h.count || !stats.lastSample.load()) return false;
     auto epoch=stats.epoch.load();
-    if (local.epoch!=epoch) { local.guard={}; local.epoch=epoch; local.nextProbe=0; local.previousTarget=0; local.count=0; }
+    if (local.epoch!=epoch) { local={}; local.epoch=epoch; }
     if (busy.test_and_set()) { ++stats.dropped; return false; }
     auto f=snapshot;
     busy.clear();
@@ -238,6 +250,11 @@ bool Select(uintptr_t address, const Point* pos, uint8_t valid, const Requests* 
         const bool stale=guard.last && !Fresh(guard.last,now);
         ResetArm(Invalid,stale?StopCause::GridGap:StopCause::Drift,stale?now-guard.last:0);
         return false;
+    }
+    if (f.camera!=local.compactTarget || !armed || !stats.compact) {
+        local.compactTarget=f.camera;
+        local.holding=local.lost=false;
+        stats.holding=false;
     }
     if (f.camera==f.player && !probe) return false;
     measure.active=armed && f.camera!=f.player;
@@ -275,6 +292,22 @@ bool Select(uintptr_t address, const Point* pos, uint8_t valid, const Requests* 
     if (!armed || f.camera==f.player) return false;
     stats.protectedCount=unsigned(pins.count);
     guard.pins=pins;
+    // Let the engine discover the exact camera tile first. Only then try
+    // keeping that one tile beside the native player footprint. Never guess a
+    // variant, retain the previous camera tile or consume the four spare slots.
+    // A lost tile latches normal streaming for the rest of this tile visit.
+    if (stats.compact && !local.lost) {
+        const bool present=std::find(tracked,tracked+h.count,f.camera)!=tracked+h.count;
+        if (present && out.Pin(f.camera)) {
+            local.holding=true;
+            t.hold=true;
+        } else if (local.holding || present) {
+            if (present) ++stats.unavailable;
+            else ++stats.fallback;
+            local.lost=true;
+            local.holding=false;
+        }
+    }
     t.pins=pins;
     t.changed=true;
     return true;
@@ -331,15 +364,20 @@ XZ* Resolve(void* meta,XZ* result,const Point* pos,XZ* original) {
             return original;
         }
         Requests kept{};
-        if (!Read(address+0xd18,kept) || !kept.Covers(t.pins) ||
+        if (!Read(address+0xd18,kept) || !kept.Covers(t.pins) || (t.hold && !kept.Has(f.camera)) ||
             !stats.armed || t.epoch!=stats.epoch) {
             ++stats.pinErrors;
             ++stats.rejected;
             ResetArm(Invalid,StopCause::Pins);
+        } else if (t.hold) {
+            stats.holding=true;
+            ++stats.holds;
+            stats.reason=Shifting;
         } else {
             // Only the native search's two-float output is redirected. Original
             // world position, vertical tests, current map and actors stay intact.
             *result=target;
+            stats.holding=false;
             ++stats.redirected;
             stats.reason=Shifting;
         }
@@ -372,6 +410,9 @@ void Report(const char* source) {
         source,stats.stops.load(),StopLabel(stop),stop>>8);
     LOG_INFO("grid.inventory source=%s comparisons=%llu entered=%llu left=%llu budget_stops=%llu",
         source,stats.comparisons.load(),stats.added.load(),stats.retired.load(),stats.budgetStops.load());
+    LOG_INFO("grid.compact source=%s enabled=%d holding=%d held=%llu lost=%llu capacity=%llu levels=%u/%u/%u",
+        source,int(stats.compact.load()),int(stats.holding.load()),stats.holds.load(),stats.fallback.load(),
+        stats.unavailable.load(),stats.small.load(),stats.medium.load(),stats.large.load());
     LOG_INFO("grid.stats source=%s area=%u state=%u armed=%d prepare=%llu project=%llu m60=%u/%u/%u/%u m61=%u/%u/%u/%u eligible=%llu shifted=%llu pins=%u tracked_target=%u rejected=%llu failed=%u dropped=%llu prepare_mean_us=%.2f peak_us=%llu",
         source,stats.area.load(),State(),int(stats.armed.load()),n,stats.project.load(),
         stats.calls[0].load(),stats.projections[0].load(),stats.valid[0].load(),stats.tracked[0].load(),
@@ -468,7 +509,8 @@ void Panel() {
     layout.Observe("Features/FieldGrid",ImGui::CalcTextSize("Stream around camera (test)").x);
     ImGui::Separator();
     if (!stats.attached) { ImGui::TextWrapped("Field grid unavailable. Native streaming."); return; }
-    ImGui::TextWrapped("Field grid   %s",Explain(State()));
+    ImGui::TextWrapped("Field grid   %s",stats.holding && State()==Shifting?
+        "Holding camera tile with native center.":Explain(State()));
     bool on=stats.armed;
     const bool blocked=SceneryBudget::control.BlockStream();
     if (blocked) ImGui::TextWrapped("GPU budget guard active. Re-enable streaming when clear.");
@@ -480,6 +522,12 @@ void Panel() {
     }
     ImGui::EndDisabled();
     ImHelpers::Tooltip("Stationary player only. 768 m horizontal limit. Disable before moving. Field maps only.");
+    bool compact=stats.compact;
+    if (ImGui::Checkbox("Keep only camera tile (test)",&compact)) {
+        stats.compact=compact;
+        Report("compact");
+    }
+    ImHelpers::Tooltip("After the game finds the camera tile, keep it with the player grid. Falls back to full streaming if lost. Requires streaming.");
     const auto stop=stats.lastStop.load();
     if (!on && stop && (stop&255)>unsigned(StopCause::Freecam)) {
         if (stop>>8) ImGui::TextWrapped("Streaming stopped: %s (%llu ms).",StopLabel(stop),stop>>8);
