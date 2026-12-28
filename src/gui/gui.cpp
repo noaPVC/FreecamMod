@@ -1,4 +1,7 @@
 #include "gui/gui.h"
+#ifdef FREECAM_IGCS
+#include "gui/connector/connector_link.h"
+#endif
 
 #include "imgui.h"
 #include "imgui_impl_win32.h"
@@ -51,6 +54,9 @@ void GUI::Update() {
 
 void GUI::Render() {
     Update();
+#ifdef FREECAM_IGCS
+    CameraLink::link.Tick(timeline.Generation(),timeline.GetTime(),timeline.IsPlaying());
+#endif
 
     IConVar::anyChangeByUi = false;
 

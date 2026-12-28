@@ -14,6 +14,17 @@ extern "C" __declspec(dllexport) bool connectFromCameraTools(){
     return true;
 }
 extern "C" __declspec(dllexport) BYTE* getDataFromCameraToolsBuffer(){return ready?bytes:nullptr;}
-// Partial path API. Any accidental call changes the ABI canary.
-extern "C" __declspec(dllexport) void appendStateSnapshotToPath(int){bytes[84]=0;}
-extern "C" __declspec(dllexport) void setReshadeStateInterpolated(int,int,int,float){bytes[84]=0;}
+// Test-only counters live after the ABI canary, well outside the frame.
+extern "C" __declspec(dllexport) void addCameraPath(){++bytes[85];}
+extern "C" __declspec(dllexport) void appendStateSnapshotToPath(int path){
+    if (path!=0) bytes[84]=0;
+    ++bytes[86];
+}
+extern "C" __declspec(dllexport) void setReshadeState(int path,int index){
+    if (path!=0 || index<0 || index>=bytes[86]) bytes[84]=0;
+    ++bytes[87]; bytes[88]=BYTE(index);
+}
+extern "C" __declspec(dllexport) void setReshadeStateInterpolated(int path,int from,int to,float blend){
+    if (path!=0 || from<0 || to<0 || from>=bytes[86] || to>=bytes[86] || !(blend>=0 && blend<=1)) bytes[84]=0;
+    ++bytes[89]; bytes[90]=BYTE(from); bytes[91]=BYTE(to); bytes[92]=BYTE(blend*100);
+}

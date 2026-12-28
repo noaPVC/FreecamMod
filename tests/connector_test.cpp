@@ -18,9 +18,34 @@ int main(int argc,char** argv) try {
                              LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     CHECK(mock!=nullptr);
     CHECK(link.Attach() && session.Enabled());
-    CHECK(link.Present().feed == Flight::Feed::NoPose && link.Present().exports == 520);
+    CHECK(link.Present().feed == Flight::Feed::NoPose && link.Present().exports == 777);
     auto get=reinterpret_cast<BYTE*(*)()>(GetProcAddress(mock,"getDataFromCameraToolsBuffer"));
     CHECK(get && get() && IGCS_StartScreenshotSession(1)==1);
+    CHECK(get()[85]==0 && get()[86]==0);
+    EffectTrack incomplete;
+    incomplete.Bind(GetModuleHandleW(nullptr));
+    CHECK(!incomplete.Available() && !incomplete.Capture(2,0,true));
+    auto& track=link.effects;
+    CHECK(track.Available() && !track.Capture(2,0,false));
+    CHECK(!track.Capture(2,NAN,true) && track.Capture(2,4,true));
+    CHECK(track.Capture(2,0,true) && !track.Capture(2,0,true));
+    CHECK(track.Time(0)==0 && track.Time(1)==4 && get()[85]==1 && get()[86]==2);
+    track.Tick(2,2,true,true);
+    CHECK(get()[89]==0);
+    track.Follow(true);
+    track.Tick(2,1,true,false);
+    CHECK(!get()[89]);
+    track.Tick(2,1,true,true);
+    track.Tick(2,1,true,true);
+    CHECK(get()[89]==1 && get()[90]==1 && get()[91]==0 && get()[92]==25);
+    track.Tick(2,4,false,true);
+    CHECK(get()[87]==1 && get()[88]==0);
+    CHECK(track.Preview(0) && get()[88]==1 && !track.Preview(2));
+    track.Tick(3,3,true,true);
+    CHECK(!track.Count() && !track.Following());
+    for (int i=2;i<64;++i) CHECK(track.Capture(3,float(i),true));
+    CHECK(track.Full() && !track.Capture(3,70,true));
+    CHECK(get()[85]==1 && get()[86]==64 && get()[84]==83);
     GameData::Camera c{};
     c.matrix.position()={8,12,16};
     c.fov=1.57079633f;
@@ -79,7 +104,8 @@ int main(int argc,char** argv) try {
     const std::string text((std::istreambuf_iterator<char>(log)), {});
     for(auto marker : {"reason=missing","outcome=attached bytes=84","rejected=1","reason=invalid_pose",
                        "reason=unlocked","connector.close source=unload","reason=occupied",
-                       "connector.effects source=connect mask=520 snapshot=1 interpolate=1 mode=discovery_only"})
+                       "connector.effects source=connect mask=777 snapshot=1 interpolate=1 mode=opt_in complete=1",
+                       "connector.cue source=menu outcome=requested","connector.cue source=switch","reason=duplicate_time"})
         CHECK(text.find(marker)!=text.npos);
     std::cout<<"Connector discovery, 4 real exports, ABI canary, projection, panorama, multishot and teardown passed\n";
     return 0;

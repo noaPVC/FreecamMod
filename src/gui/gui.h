@@ -14,7 +14,7 @@ class ActionManager;
 class GUI {
 public:
     explicit GUI(ModContext& ctx)
-        : freeCamera(ctx.freeCamera), cfg(ctx.cfg), input(ctx.input)
+        : freeCamera(ctx.freeCamera), cfg(ctx.cfg), input(ctx.input), timeline(ctx.timeline)
         , timeline_window(ctx.timeline, ctx.freeCamera, ctx.input, ctx.actionMgr, ctx.cfg)
         , menu_window(ctx, ctx.timeline, timeline_window) 
     {
@@ -34,6 +34,7 @@ private:
     FreeCamera& freeCamera;
     Config& cfg;
     Input& input;
+    Timeline& timeline;
 
     bool is_visible = true;
     std::atomic<bool> is_cursor_visible{false};

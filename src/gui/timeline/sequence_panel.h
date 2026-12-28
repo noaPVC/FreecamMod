@@ -1,6 +1,9 @@
 #pragma once
 #include "core/timeline/sequence_library.h"
 #include "gui/helpers.h"
+#ifdef FREECAM_IGCS
+#include "gui/connector/connector_link.h"
+#endif
 
 class SequencePanel {
     Timeline& timeline;
@@ -170,5 +173,8 @@ public:
         Mode("FOV", timeline.GetFovTrack());
         ImGui::PopItemWidth();
         ImGui::EndDisabled();
+#ifdef FREECAM_IGCS
+        CameraLink::link.DrawEffects(timeline.Generation(),timeline.GetTime(),timeline.IsPlaying());
+#endif
     }
 };

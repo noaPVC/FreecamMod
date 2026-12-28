@@ -1,8 +1,10 @@
 #pragma once
 #include "connector_session.h"
+#include "effect_track.h"
 #include "core/features/scene_sample.h"
 #include "gui/helpers.h"
 #include <cstring>
+#include <cstdio>
 
 namespace CameraLink {
 inline Session session;
@@ -37,6 +39,49 @@ class Link {
         return false;
     }
 public:
+    EffectTrack effects;
+    void Tick(uint64_t doc,float time,bool playing) {
+        if (!effects.Count()) return;
+        effects.Tick(doc,time,playing,destination && session.Enabled() && session.Get().enabled);
+    }
+    void DrawEffects(uint64_t doc,float time,bool playing) {
+        if (!destination || !effects.Available()) return;
+        ImGui::SeparatorText("ReShade cues");
+        static ImHelpers::LayoutLog layout;
+        layout.Observe("Sequencer/ReShadeCues",ImGui::GetFontSize()*17);
+        static bool ready=false;
+        ImGui::TextWrapped("Enable Record ReShade state with camera nodes in IGCS. Requests are unconfirmed and session only.");
+        ImGui::Checkbox("Fresh session, sole camera tool",&ready);
+        ImGui::BeginDisabled(!ready || !session.Enabled() || !session.Get().enabled);
+        ImGui::BeginDisabled(playing || effects.Full());
+        if (ImGui::Button("Capture effect at playhead")) effects.Capture(doc,time,true);
+        ImGui::EndDisabled();
+        ImGui::TextWrapped("%d linked    %d / 64 requests used",effects.Count(),effects.Total());
+        if (effects.Count()) {
+            bool follow=effects.Following();
+            if (ImGui::Checkbox("Blend during playback",&follow)) effects.Follow(follow);
+            ImGui::BeginDisabled(playing);
+            static int selected=0;
+            selected=std::clamp(selected,0,effects.Count()-1);
+            ImGui::SetNextItemWidth(-1);
+            if(ImGui::BeginCombo("##EffectTime",TimeLabel(effects.Time(selected)))) {
+                for(int i=0;i<effects.Count();++i)
+                    if(ImGui::Selectable(TimeLabel(effects.Time(i)),i==selected)) selected=i;
+                ImGui::EndCombo();
+            }
+            if(ImGui::Button("Preview effect")) effects.Preview(selected);
+            if(ImGui::Button("Unlink cues")) effects.Forget("menu");
+            ImHelpers::Tooltip("Stops playback links. Connector slots remain allocated until restart.");
+            ImGui::EndDisabled();
+        }
+        ImGui::EndDisabled();
+        if (!ready && effects.Following()) effects.Follow(false);
+    }
+    static const char* TimeLabel(float time) {
+        static char label[32];
+        std::snprintf(label,sizeof(label),"%.3f s",time);
+        return label;
+    }
     // The render thread owns the connection and the add-on buffer. Never load a file by path.
     bool Attach() {
         if(destination) return true;
@@ -56,8 +101,9 @@ public:
         if(!init() || !(destination=get())) return Fail("handshake","Connector handshake failed.");
         session.Enable(true);frames=0;start=Clock::now();
         mask=EffectCapabilities(addon);
-        LOG_INFO("connector.effects source=connect mask=%u snapshot=%d interpolate=%d mode=discovery_only",
-                 mask, !!(mask & 8), !!(mask & 512));
+        effects.Bind(addon);
+        LOG_INFO("connector.effects source=connect mask=%u snapshot=%d interpolate=%d mode=opt_in complete=%d",
+                 mask, !!(mask & 8), !!(mask & 512), int(effects.Available()));
         status="Linked. Lock the camera before starting a capture.";
         LOG_INFO("connector.connect source=menu outcome=attached bytes=%zu ms=%.2f",sizeof(Frame),
                  std::chrono::duration<double,std::milli>(start-begin).count());
@@ -78,6 +124,7 @@ public:
     }
     void Shutdown() {
         if(!destination) return;
+        effects.Close();
         Suspend(true);
         LOG_INFO("connector.close source=unload frames=%llu elapsed_s=%.3f",
                  static_cast<unsigned long long>(frames),std::chrono::duration<double>(Clock::now()-start).count());
@@ -93,8 +140,7 @@ public:
         ImGui::TextWrapped("%s",status);
         ImGui::TextWrapped("Connect can pin this DLL until game exit, even if the handshake fails. Do not run another camera tool.");
         if(destination) {
-            ImGui::TextWrapped("Effect API exports: snapshot %s, blend %s. Detection only.",
-                mask & 8 ? "yes" : "no", mask & 512 ? "yes" : "no");
+            ImGui::TextWrapped("%s", effects.Available() ? "Effect cues available in Sequencer." : "Incomplete effects API. Camera feed only.");
             const bool enabled=session.Enabled();
             if(ImGui::Button(enabled?"Pause camera feed":"Resume camera feed")) Suspend(enabled);
         } else {
