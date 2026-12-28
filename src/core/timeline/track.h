@@ -1,132 +1,95 @@
 #pragma once
 #include "core/timeline/keyframe.h"
 #include "core/timeline/interpolation.h"
-#include "core/game_data/game_data.h"
-
-#include <vector>
 #include <algorithm>
-#include <functional>
+#include <vector>
+
+namespace SequenceLimits {
+constexpr size_t Keys = 18000;
+constexpr float Duration = 3600;
+constexpr float MinFov = 0.000126f, MaxFov = 3.13f;
+inline bool Valid(float fov) { return fov >= MinFov && fov <= MaxFov; }
+inline bool Valid(float3 p) {
+    return std::abs(p.x) <= 1e6f && std::abs(p.y) <= 1e6f && std::abs(p.z) <= 1e6f;
+}
+inline bool Valid(Quaternion q) { return std::abs(q.length() - 1) <= 0.001f; }
+}
 
 template<typename T>
 class Track {
-    std::vector<Keyframe<T>> keyframes;
-    T data{};
-
-    using read_camera_t = std::function<T(GameData::Camera*)>;
-    using write_camera_t = std::function<void(GameData::Camera*, const T&)>;
-
-    read_camera_t read_camera;
-    write_camera_t write_camera;
-
-    InterpolationType interpolation_type = InterpolationType::CatmullRom;
+    std::vector<Keyframe<T>> keys;
+    InterpolationType mode = InterpolationType::CatmullRom;
+    uint64_t revision = 0;
+    T data{}; // Last camera snapshot on the editor thread only.
 
 public:
-    std::vector<Keyframe<T>>& GetKeyframes() { return keyframes; }
-    float GetLastKeyframeTime() { return keyframes.empty() ? 0.0f : keyframes.back().time; }
-
+    const auto& GetKeyframes() const { return keys; }
+    float GetLastKeyframeTime() const { return keys.empty() ? 0 : keys.back().time; }
+    uint64_t Revision() const { return revision; }
     T GetData() const { return data; }
-    void SetData(const T& value) { data = value; }
+    void SetData(T value) { data = value; }
+    InterpolationType GetInterpolationType() const { return mode; }
+    void SetInterpolationType(InterpolationType value) {
+        if (mode != value) { mode = value; ++revision; }
+    }
 
+    bool CanAdd(float time, T value) const {
+        if (!(time >= 0 && time <= SequenceLimits::Duration && SequenceLimits::Valid(value))) return false;
+        const auto i = std::lower_bound(keys.begin(), keys.end(), time, [](auto& k, float t) { return k.time < t; });
+        return keys.size() < SequenceLimits::Keys || (i != keys.end() && i->time == time);
+    }
+    bool AddKeyframe(Keyframe<T> key) {
+        if (!CanAdd(key.time, key.data)) return false;
+        auto i = std::lower_bound(keys.begin(), keys.end(), key.time, [](auto& k, float t) { return k.time < t; });
+        if (i != keys.end() && i->time == key.time) {
+            if (i->data == key.data) return true;
+            i->data = key.data;
+        } else keys.insert(i, key);
+        ++revision;
+        return true;
+    }
+    bool AddKeyframe(float time) { return AddKeyframe({data, time}); }
+    void Select(size_t index, bool selected) { keys[index].is_selected = selected; }
+    void SelectAll(bool selected = true) { for (auto& k : keys) k.is_selected = selected; }
     void DeleteSelectedKeyframes() {
-        for (int i = 0; i < keyframes.size();) {
-            if (keyframes[i].is_selected) {
-                keyframes.erase(keyframes.begin() + i);
-            }
-            else {
-                ++i;
-            }
+        if (std::erase_if(keys, [](auto& k) { return k.is_selected; })) ++revision;
+    }
+    template<class Retiming>
+    bool MoveSelected(float duration, Retiming retime) {
+        auto moved = keys;
+        bool changed = false;
+        for (auto& k : moved) if (k.is_selected) {
+            const float t = retime(k.time);
+            if (!(t >= 0 && t <= duration)) return false;
+            changed |= t != k.time;
+            k.time = t;
         }
+        if (!changed) return true;
+        std::sort(moved.begin(), moved.end(), [](auto& a, auto& b) { return a.time < b.time; });
+        for (size_t i = 1; i < moved.size(); ++i)
+            if (moved[i-1].time >= moved[i].time) return false;
+        keys.swap(moved);
+        ++revision;
+        return true;
     }
 
-    InterpolationType GetInterpolationType() const { return interpolation_type; }
-    void SetInterpolationType(InterpolationType type) { interpolation_type = type; }
-
-    void Bind(read_camera_t getter, write_camera_t setter) {
-        read_camera = std::move(getter);
-        write_camera = std::move(setter);
-    }
-
-    void Unbind() {
-        read_camera = nullptr;
-        write_camera = nullptr;
-    }
-
-    void WriteCameraValue(GameData::Camera* camera, const T& value) {
-        if (write_camera && camera) write_camera(camera, value);
-    }
-
-    std::optional<T> ReadCameraValue(GameData::Camera* camera) {
-        if (read_camera && camera) return read_camera(camera);
-        return std::nullopt;
-    }
-
-    void Update(GameData::Camera* camera, float time, bool is_playing) {
-        data = Evaluate(time);
-
-        if (is_playing) {
-            WriteCameraValue(camera, data);
+    T Segment(size_t i, float t) const {
+        auto a = keys[i].data, b = keys[i + 1].data;
+        if constexpr (std::is_same_v<T, Quaternion>) {
+            a = a.normalized();
+            b = b.normalized();
         }
-        else {
-            data = ReadCameraValue(camera).value_or(data);
-        }
+        if (a == b) return a; // A held segment must not curve away and back.
+        if (mode == InterpolationType::Linear) return LinearInterpolation<T>::Evaluate(a, b, t);
+        return CatmullRomInterpolation<T>::Evaluate(keys[i ? i - 1 : 0].data, a, b,
+            keys[std::min(i + 2, keys.size() - 1)].data, t);
     }
-
-    void SortKeyframes() {
-        std::sort(keyframes.begin(), keyframes.end(),
-            [](const Keyframe<T>& a, const Keyframe<T>& b) {
-                return a.time < b.time;
-            });
-    }
-
-    void AddKeyframe(const Keyframe<T>& keyframe) {
-        for (auto& k : keyframes) {
-            if (std::abs(k.time - keyframe.time) < 0.001f) {
-                k.data = keyframe.data;
-                return;
-            }
-        }
-        int insertPos = 0;
-        for (auto& k : keyframes) {
-            if (k.time > keyframe.time) {
-                keyframes.insert(keyframes.begin() + insertPos, keyframe);
-                return;
-            }
-            ++insertPos;
-        }
-        keyframes.push_back(keyframe);
-    }
-
-    void AddKeyframe(float time) {
-        AddKeyframe(Keyframe<T>{data, time});
-    }
-
-    Keyframe<T>& GetKeyframe(int i) {
-        i = std::clamp<int>(i, 0, keyframes.size() - 1);
-        return keyframes[i];
-    }
-
-    T Evaluate(float time) {
-        if (keyframes.empty()) return data;
-        if (keyframes.size() == 1) return keyframes[0].data;
-        if (time <= keyframes[0].time) return keyframes[0].data;
-
-        int i = 0;
-        for (const auto& k : keyframes) {
-            if (time < k.time) break;
-            ++i;
-        }
-        if (i == 0 || (size_t)i >= keyframes.size()) return keyframes.back().data;
-
-        const auto& prev = GetKeyframe(i - 2);
-        const auto& p0 = GetKeyframe(i - 1);
-        const auto& p1 = GetKeyframe(i);
-        const auto& next = GetKeyframe(i + 1);
-        float t = (time - p0.time) / (p1.time - p0.time);
-
-        if (interpolation_type == InterpolationType::CatmullRom) {
-            return CatmullRomInterpolation<T>::Evaluate(prev.data, p0.data, p1.data, next.data, t);
-        }
-
-        return LinearInterpolation<T>::Evaluate(p0.data, p1.data, t);
+    T Evaluate(float t) const {
+        if (keys.empty()) return data;
+        if (t <= keys.front().time) return keys.front().data;
+        if (t >= keys.back().time) return keys.back().data;
+        auto next = std::upper_bound(keys.begin(), keys.end(), t, [](float t, auto& k) { return t < k.time; });
+        const auto& prev = *(next - 1);
+        return Segment(next - keys.begin() - 1, (t - prev.time) / (next->time - prev.time));
     }
 };

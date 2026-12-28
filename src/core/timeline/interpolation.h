@@ -39,6 +39,14 @@ struct CatmullRomInterpolation<float3> {
 template<>
 struct CatmullRomInterpolation<Quaternion> {
     static Quaternion Evaluate(Quaternion a, Quaternion b, Quaternion c, Quaternion d, float t) {
+        const auto align = [](Quaternion ref, Quaternion q) {
+            return ref.x*q.x + ref.y*q.y + ref.z*q.z + ref.w*q.w < 0 ?
+                Quaternion(-q.x, -q.y, -q.z, -q.w) : q;
+        };
+        a = align(b, a.normalized());
+        c = align(b, c);
+        if (b == c) return b;
+        d = align(c, d.normalized());
         return Quaternion(
             CatmullRom(a.x, b.x, c.x, d.x, t),
             CatmullRom(a.y, b.y, c.y, d.y, t),

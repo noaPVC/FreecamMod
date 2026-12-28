@@ -7,6 +7,7 @@
 #include "core/config/con_var.h"
 #include "core/timeline/timeline.h"
 #include "gui/timeline/timeline_window.h"
+#include "gui/timeline/sequence_panel.h"
 #include "gui/menu_window.h"
 
 class FreeCamera;
@@ -70,6 +71,7 @@ private:
 
     class SequencerTab {
         Timeline& timeline;
+        SequencePanel panel{timeline};
         TimelineWindow& timelineWindow;
 		Config& cfg;
 
@@ -77,8 +79,6 @@ private:
         SequencerTab(Timeline& timeline, TimelineWindow& timelineWindow, Config& cfg)
             : timeline(timeline), timelineWindow(timelineWindow), cfg(cfg) {}
 
-        template<typename T>
-        void DrawCombo(const char* label, Track<T>& type);
         void Render();
     };
 

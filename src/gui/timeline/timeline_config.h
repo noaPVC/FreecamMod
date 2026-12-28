@@ -23,15 +23,15 @@ struct TimelineConfig {
     }
 
     int TrackWidth(float max_time) const {
-        return (int)(max_time * (float)pixels_per_second);
+        return std::max(1, (int)(max_time * (float)pixels_per_second));
     }
 
 	void SetPixelsPerSecond(int pps, float max_time) {
-		pixels_per_second = std::max(pps, GetMinPixelsPerSecond(max_time));
+        pixels_per_second = std::clamp(pps, GetMinPixelsPerSecond(max_time), 1000);
 	}
 
     int GetMinPixelsPerSecond(float max_time) const {
-        if (max_time <= 0.0f) return pixels_per_second;
-        return (int)((float)track_visible_width / max_time);
+        if (!(max_time > 0)) return 1;
+        return (int)std::clamp(float(track_visible_width) / max_time, 1.f, 1000.f);
     }
 };

@@ -246,10 +246,8 @@ void Freecam::Update(GameData::GameRend* gameRend) {
         input.UpdateGamepad();
         ProcessInput(gameRend, deltaTime);
 
-        const bool timelinePlaying = freeCamera.IsEnabled() && timeline.IsPlaying();
-        if (freeCamera.IsEnabled()) timeline.Update(gameRend, deltaTime);
-        else timeline.StopPlay();
-        freeCamera.SetTimelineSampleTime(timeline.GetTime());
+        const bool timelinePlaying = freeCamera.IsEnabled() && timeline.Update(gameRend, deltaTime, GameDataManager::WorldChrMan.address);
+        if (!freeCamera.IsEnabled()) timeline.Deactivate();
         const auto day = freeCamera.GetFlightTrace().IsCapturing()
             ? hookManager.GetDaytimeUpdateCave().ObserveDay() : Flight::Day{};
         freeCamera.Update(gameRend, deltaTime, timelinePlaying, nullptr, day);

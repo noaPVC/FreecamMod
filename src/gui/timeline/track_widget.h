@@ -1,98 +1,101 @@
 #pragma once
 #include "gui/timeline/track_editor.h"
 #include "gui/timeline/keyframes_editor.h"
-#include "gui/timeline/timeline_config.h"
 #include "gui/helpers.h"
-#include "core/timeline/track.h"
+#include "core/timeline/timeline.h"
 
 template<typename T>
 class TrackWidget {
     Track<T>& track;
     const TimelineConfig& cfg;
-
-    std::string name{};
-
-    float delta_x = 0;
+    std::string name;
+    bool dragging = false;
+    float delta = 0;
 
 public:
     TrackWidget(std::string name, Track<T>& track, const TimelineConfig& cfg)
-        : name(std::move(name)), track(track), cfg(cfg) {}
+        : track(track), cfg(cfg), name(std::move(name)) {}
 
-    void DrawKeyframes(std::vector<Keyframe<T>>& keyframes, const TrackInputEvent& events) {
-        ImDrawList* draw_list = ImGui::GetWindowDrawList();
-        ImVec2 pos = ImGui::GetCursorScreenPos();
-        const int radius = 5;
-        for (auto& k : keyframes) {
-            float drag_delta = (k.is_selected && !events.drag_released) ? events.drag_delta_x : 0;
+    void Reset() { dragging = false; delta = 0; }
 
-            float delta = std::max<float>(0.0f, cfg.TimeToPixels(k.time) + drag_delta);
-            if (drag_delta) delta = cfg.SnapPixelsToGrid(delta);    // snap only after drag
-            draw_list->AddCircle(
-                ImVec2(pos.x + delta, pos.y + cfg.track_height * 0.5f),
-                radius,
-                k.is_selected ? IM_COL32(255, 255, 0, 255) : IM_COL32(255, 255, 255, 255)
-                , 4, 2
-            );
-        }
-    }
-
-    TrackInputEvent GetEvents(ImVec2 origin) {
-        bool released = false;
-        if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-            delta_x = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left).x;
-        }
-        else if (delta_x) {
-            released = true;
-        }
-        ImVec2 mp = ImGui::GetMousePos();
-
-        TrackInputEvent events{
-            delta_x,
-            released,
-            ImGui::IsMouseClicked(ImGuiMouseButton_Left),
-            ImGui::IsKeyDown(ImGuiKey_LeftShift),
-            {mp.x, mp.y},
-            {origin.x, origin.y}
-        };
-
-        return events;
-    }
-
-    void DrawSidebar(GameData::Camera* camera, float time, bool is_playing) {
+    bool DrawSidebar(Timeline& timeline, float time, float width, float height) {
         ImGui::PushID(this);
-        ImGui::BeginChild("##sidebar_header", ImVec2(cfg.sidebar_width, cfg.track_height));
-        if (ImGui::Button("+")) {
-            track.AddKeyframe(time);
-        }
-		ImHelpers::Tooltip("Add keyframe");
-
+        ImGui::BeginChild("##sidebar_header", ImVec2(width, height), false, ImGuiWindowFlags_NoScrollbar);
+        bool ok = true;
+        if (ImGui::Button("+")) ok = track.AddKeyframe(time);
+        ImHelpers::Tooltip("Add or update key at the playhead");
         ImGui::SameLine();
-
         T data = track.GetData();
+        ImGui::SetNextItemWidth(std::max(1.f, ImGui::GetContentRegionAvail().x -
+            ImGui::CalcTextSize(name.c_str()).x - ImGui::GetStyle().ItemInnerSpacing.x));
         if (TrackEditor<T>::DrawValue(name, data)) {
-            track.SetData(data);
-            track.AddKeyframe(time);
-            track.WriteCameraValue(camera, data);
+            ok = track.AddKeyframe({data, time});
+            if (ok) {
+                track.SetData(data);
+                if constexpr (!std::is_same_v<T, Quaternion>) timeline.Preview(data);
+            }
         }
-		ImGui::EndChild();
+        ImGui::EndChild();
         ImGui::PopID();
+        return ok;
     }
 
-    void DrawLane(float max_time, ImVec4 bg_color) {
+    bool DrawLane(float duration, float height, ImVec4 bg, bool editable, bool resetScroll) {
         ImGui::PushID(this);
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, bg_color);
-        ImGui::BeginChild("##lane", ImVec2(cfg.TrackWidth(max_time), cfg.track_height));
-        ImVec2 origin = ImGui::GetCursorScreenPos();
-        TrackInputEvent events = GetEvents(origin);
-
-        KeyframesEditor<T>::Update(track, events, cfg);
-        DrawKeyframes(track.GetKeyframes(), events);
-
-        if (events.drag_released)
-            delta_x = 0;
-
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, bg);
+        bool ok = true;
+        ImGui::BeginChild("##lane", ImVec2(float(cfg.TrackWidth(duration)) + 8, height), false, ImGuiWindowFlags_NoScrollbar);
+        auto* draw = ImGui::GetWindowDrawList();
+        const auto origin = ImGui::GetCursorScreenPos();
+        const float radius = std::min(height * 0.3f, ImGui::GetFontSize()*0.35f);
+        const auto& keys = track.GetKeyframes();
+        if (!editable || resetScroll) Reset();
+        if (editable && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            const auto click = ImGui::GetMousePos();
+            const auto x = click.x - origin.x;
+            auto hit = keys.end();
+            float best = radius + 1;
+            if (std::abs(click.y - origin.y - height/2) <= radius + 2) {
+                for (auto it = keys.begin(); it != keys.end(); ++it) {
+                    const float distance = std::abs(cfg.TimeToPixels(it->time) - x);
+                    if (distance < best) { hit = it; best = distance; }
+                }
+            }
+            if (!ImGui::GetIO().KeyShift && (hit == keys.end() || !hit->is_selected)) track.SelectAll(false);
+            if (hit != keys.end()) {
+                track.Select(hit - keys.begin(), true);
+                dragging = true;
+            }
+        }
+        if (dragging) {
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) delta = ImGui::GetMouseDragDelta().x;
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                if (delta && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                    ok = KeyframesEditor<T>::Move(track, delta, duration, cfg);
+                    LOG_INFO("timeline.move source=lane track=%s accepted=%d keys=%zu", name.c_str(), ok, keys.size());
+                }
+                Reset();
+            }
+        }
+        const float left = draw->GetClipRectMin().x - origin.x - radius;
+        const float right = draw->GetClipRectMax().x - origin.x + radius;
+        // A dragged selection can enter from outside the viewport.
+        auto first = std::lower_bound(keys.begin(), keys.end(), left - std::abs(delta),
+            [&](auto& key, float x) { return cfg.TimeToPixels(key.time) < x; });
+        int previous = -100;
+        for (auto it = first; it != keys.end(); ++it) {
+            int x = cfg.TimeToPixels(it->time);
+            if (x > right + std::abs(delta)) break;
+            if (it->is_selected && delta) x = cfg.SnapPixelsToGrid(int(x + delta));
+            x = std::clamp(x, 0, cfg.TrackWidth(duration));
+            if (x < left || x > right || (x == previous && !it->is_selected)) continue;
+            previous = x;
+            draw->AddCircle({origin.x + x, origin.y + height/2}, radius,
+                it->is_selected ? IM_COL32(255,215,70,255) : IM_COL32_WHITE, 4, 2);
+        }
         ImGui::EndChild();
         ImGui::PopStyleColor();
         ImGui::PopID();
+        return ok;
     }
 };

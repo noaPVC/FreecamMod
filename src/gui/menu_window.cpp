@@ -506,63 +506,38 @@ void MenuWindow::FeaturesTab::Render() {
     }
 }
 
-template<typename T>
-void MenuWindow::SequencerTab::DrawCombo(const char* label, Track<T>& track) {
-    static const char* InterpolationTypeNames[] = { "Linear", "Catmull-Rom" };
-    static const int count = IM_COUNTOF(InterpolationTypeNames);
-    int current = (int)track.GetInterpolationType();
-    ImGui::Combo(label, &current, InterpolationTypeNames, count);
-    track.SetInterpolationType((InterpolationType)current);
-}
-
 void MenuWindow::SequencerTab::Render() {
     if (ImGui::BeginTabItem("Sequencer")) {
         ImGui::BeginScrollableArea("##sequencer_content");
 
         bool isVisible = timelineWindow.IsVisible();
-        if (ImGui::Checkbox("Show timeline", &isVisible)) {
-            timelineWindow.SetVisibility(isVisible);
-        }
-
-        float max_time = timeline.GetMaxTime();
-        if (ImGui::DragFloat("Timeline lenght", &max_time, 1, 16.0f, 3600.0f, "%.f sec")) {
-            timeline.SetMaxTime(max_time);
-        }
-
-        ImGui::Spacing();
-        ImGui::SeparatorText("Interpolation type");
-
-        DrawCombo("FOV##interp", timeline.GetFovTrack());
-        DrawCombo("Position##interp", timeline.GetPosTrack());
-        DrawCombo("Rotation##interp", timeline.GetRotTrack());
-
+        panel.Draw(cfg.GetConfigDirPath(), isVisible);
+        timelineWindow.SetVisibility(isVisible);
+        const float max_time = timeline.GetMaxTime();
         TimelineConfig& timeline_cfg = timelineWindow.GetConfig();
 
-        ImGui::Spacing();
-        ImGui::SeparatorText("Timeline");
-
-        ImGui::DragInt("Pixels per Second", &timeline_cfg.pixels_per_second, 1, timeline_cfg.GetMinPixelsPerSecond(max_time), 1000);
-        ImGui::DragInt("Sidebar Width", &timeline_cfg.sidebar_width, 1, 50, 1000);
-        ImGui::DragInt("Track Height", &timeline_cfg.track_height, 1, 10, 200);
-
-        ImGui::Checkbox("Enable Snap", &timeline_cfg.snap_enabled);
-		ImHelpers::TooltipWithShortcut("Snap playhead/keyframes to grid when dragging", "Alt");
-
-        ImGui::BeginDisabled(!timeline_cfg.snap_enabled);
-        ImGui::DragInt("Snap Pixels", &timeline_cfg.snap_pixels, 1, 1, 100);
-        ImGui::EndDisabled();
-
-        ImGui::Spacing();
-        ImGui::SeparatorText("Controls");
-        ImGui::Text(std::format("[{}]", cfg.GetKeybindString(ActionType::TimelinePlayPause).c_str()).c_str()); ImGui::SameLine(); ImGui::TextDisabled("- Play/Pause"); ImGui::SameLine(); ImGui::TextDisabled("(?)"); ImHelpers::Tooltip("Rebindable in config.ini");
-		ImGui::Text(std::format("[{}]", cfg.GetKeybindString(ActionType::TimelineAddAllKeyframes).c_str()).c_str()); ImGui::SameLine(); ImGui::TextDisabled("- Add all keyframes"); ImGui::SameLine(); ImGui::TextDisabled("(?)"); ImHelpers::Tooltip("Rebindable in config.ini");
-		ImGui::Text(std::format("[{}]", cfg.GetKeybindString(ActionType::TimelineDeleteSelectedKeyframes).c_str()).c_str()); ImGui::SameLine(); ImGui::TextDisabled("- Delete selected keyframes"); ImGui::SameLine(); ImGui::TextDisabled("(?)"); ImHelpers::Tooltip("Rebindable in config.ini");
-        ImGui::Text(std::format("[{}]", cfg.GetKeybindString(ActionType::TimelineSelectAllKeyframes).c_str()).c_str()); ImGui::SameLine(); ImGui::TextDisabled("- Select all keyframes"); ImGui::SameLine(); ImGui::TextDisabled("(?)"); ImHelpers::Tooltip("Rebindable in config.ini");
-		ImGui::Text("[Ctrl + Scroll]"); ImGui::SameLine(); ImGui::TextDisabled("- Zoom timeline");
-        ImGui::Text("[Shift + Scroll]"); ImGui::SameLine(); ImGui::TextDisabled("- Scroll timeline");
-        ImGui::TextDisabled("Hold"); ImGui::SameLine(); ImGui::Text("[RMB]"); ImGui::SameLine(); ImGui::TextDisabled("in game area to look around");
-        ImGui::TextDisabled("Hold"); ImGui::SameLine(); ImGui::Text("[Shift]"); ImGui::SameLine(); ImGui::TextDisabled("and click to select multiple keyframes");
-		ImGui::TextDisabled("Hold"); ImGui::SameLine(); ImGui::Text("[Alt]"); ImGui::SameLine(); ImGui::TextDisabled("to disable playhead/keyframes snap to grid");
+        if (ImGui::CollapsingHeader("Timeline display")) {
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x*0.42f);
+            ImGui::DragInt("Pixels/sec", &timeline_cfg.pixels_per_second, 1, timeline_cfg.GetMinPixelsPerSecond(max_time), 1000, "%d", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::DragInt("Sidebar width", &timeline_cfg.sidebar_width, 1, 60, 1000, "%d", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::DragInt("Track height", &timeline_cfg.track_height, 1, 10, 200, "%d", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::Checkbox("Enable snap", &timeline_cfg.snap_enabled);
+            ImGui::BeginDisabled(!timeline_cfg.snap_enabled);
+            ImGui::DragInt("Snap pixels", &timeline_cfg.snap_pixels, 1, 1, 100, "%d", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            ImGui::PopItemWidth();
+        }
+        if (ImGui::CollapsingHeader("Timeline controls")) {
+            auto shortcut = [&](ActionType action, const char* text) {
+                ImGui::TextWrapped("[%s] %s",cfg.GetKeybindString(action).c_str(),text);
+            };
+            shortcut(ActionType::TimelinePlayPause,"Play or pause");
+            shortcut(ActionType::TimelineAddAllKeyframes,"Add all keys");
+            shortcut(ActionType::TimelineDeleteSelectedKeyframes,"Delete selection");
+            shortcut(ActionType::TimelineSelectAllKeyframes,"Select all");
+            ImGui::TextWrapped("Ctrl + wheel zooms. Shift + wheel scrolls. Shift + click selects several keys. Hold Alt to bypass snapping.");
+            ImGui::TextWrapped("Hold right mouse over the game to steer. Save before unloading. Refresh to find Blender exports.");
+        }
 
         ImGui::EndScrollableArea();
         ImGui::EndTabItem();

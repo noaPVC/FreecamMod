@@ -24,6 +24,9 @@ class TimelineWindow {
     TrackWidget<Quaternion> rotWidget{ "Rotation", timeline.GetRotTrack(), cfg };
 
     bool was_clicked_in_timestamps_zone = false;
+    uint64_t generation = 0;
+    int lastFrame = -1;
+    double errorUntil = 0;
     bool is_visible = false;
 	bool is_hovered = false;
 

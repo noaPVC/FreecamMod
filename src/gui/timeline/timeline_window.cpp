@@ -1,153 +1,120 @@
 #include "gui/timeline/timeline_window.h"
-#include "gui/helpers.h"
 #include "core/config/config.h"
 #include "core/input/input.h"
 #include "core/input/action_system.h"
-#include "core/free_camera.h"
-
 #include "utils/time.h"
-
-#include "imgui.h"
 
 void TimelineWindow::Render() {
     if (!is_visible) return;
-
-    float time = timeline.GetTime();
-    int time_pixels = cfg.TimeToPixels(time);
-    float max_time = timeline.GetMaxTime();
-    bool is_playing = timeline.IsPlaying();
-
-	// Handle input
-	bool isTimelineInput = input.GetInputSource() == InputSource::Timeline;
-    if (isTimelineInput) {
-        if (actionMgr.IsJustPressed(ActionType::TimelineSelectAllKeyframes)) {
-			timeline.SelectAllKeyframes();
-		}
-
-		if (actionMgr.IsJustPressed(ActionType::TimelineDeleteSelectedKeyframes)) {
-			timeline.DeleteSelectedKeyframes();
-		}
-
-        if (input.IsPressed(VK_CONTROL)) {
-            float delta = input.GetScrollDelta();
-			cfg.SetPixelsPerSecond(cfg.pixels_per_second + (int)(delta * 5.0f), max_time);
-        }
+    const bool reset = generation != timeline.Generation();
+    const int frame = ImGui::GetFrameCount();
+    if (reset || frame != lastFrame + 1) {
+        fovWidget.Reset();
+        posWidget.Reset();
+        rotWidget.Reset();
+        was_clicked_in_timestamps_zone = false;
+        generation = timeline.Generation();
+        errorUntil = 0;
     }
+    lastFrame = frame;
+    const float duration = timeline.GetMaxTime();
+    const float time = timeline.GetTime();
+    const bool active = timeline.IsPlaying();
+    const bool live = timeline.SyncEditor();
+    const bool shortcuts = !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    const bool ownsInput = shortcuts && input.GetInputSource() == InputSource::Timeline;
+    if (ownsInput && !active) {
+        if (actionMgr.IsJustPressed(ActionType::TimelineSelectAllKeyframes)) timeline.SelectAllKeyframes();
+        if (actionMgr.IsJustPressed(ActionType::TimelineDeleteSelectedKeyframes)) timeline.DeleteSelectedKeyframes();
+    }
+    const int wheel = ownsInput && input.IsPressed(VK_CONTROL) ? int(input.GetScrollDelta()*5) : 0;
+    cfg.SetPixelsPerSecond(std::clamp(cfg.pixels_per_second,1,1000) + wheel, duration);
+    cfg.snap_pixels = std::clamp(cfg.snap_pixels, 1, 100);
 
-    std::string title = "Timeline " + TimeToString(time, TimeFormat::MINUTES_SECONDS_MILLISECONDS);
-    ImGui::Begin((title + "###timeline").c_str(), &is_visible, is_mouse_under_titlebar ? ImGuiWindowFlags_NoMove : 0);
-
-	is_mouse_under_titlebar = ImGui::GetCursorScreenPos().y < ImGui::GetMousePos().y;
+    const auto title = "Timeline  " + TimeToString(time, TimeFormat::MINUTES_SECONDS_MILLISECONDS) + "###timeline";
+    if (!ImGui::Begin(title.c_str(), &is_visible, is_mouse_under_titlebar ? ImGuiWindowFlags_NoMove : 0)) {
+        ImGui::End();
+        return;
+    }
+    const float font = ImGui::GetFontSize();
+    const float width = std::min(float(std::clamp(cfg.sidebar_width, 60, 1000)),
+        std::max(5*font, ImGui::GetContentRegionAvail().x * 0.53f));
+    const float height = std::max(ImGui::GetFrameHeight()+2, float(std::clamp(cfg.track_height,10,200)));
+    static ImHelpers::LayoutLog layout;
+    layout.Observe("Timeline/Playback", width + font*8);
+    is_mouse_under_titlebar = ImGui::GetCursorScreenPos().y < ImGui::GetMousePos().y;
     is_hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
-
-    int spacing = 4;
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(spacing, 0));
-    ImGui::BeginChild("##sidebar", ImVec2(cfg.sidebar_width, cfg.track_height * 4), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    {
-        ImGui::BeginChild("##sidebar_header", ImVec2(cfg.sidebar_width, cfg.track_height));
-        if (ImGui::Button("+##add_all") || actionMgr.IsJustPressed(ActionType::TimelineAddAllKeyframes)) {
-            timeline.AddAllKeyframes(time);
-        }
-		ImHelpers::TooltipWithShortcut("Add all keyframes", config.GetKeybindString(ActionType::TimelineAddAllKeyframes).c_str());
-
-        ImGui::SameLine();
-
-        if (ImGui::Button(is_playing ? "Pause" : "Play", ImVec2(ImGui::GetContentRegionAvail().x - spacing, 0)) || (actionMgr.IsJustPressed(ActionType::TimelinePlayPause) && isTimelineInput)) {
-            is_playing ? timeline.StopPlay() : timeline.Play();
-        }
-        ImHelpers::TooltipWithShortcut("Play/Pause", config.GetKeybindString(ActionType::TimelinePlayPause).c_str());
-        ImGui::EndChild();
-
-        auto* camera = freeCamera.GetCameraState();
-
-        fovWidget.DrawSidebar(camera, time, is_playing);
-        posWidget.DrawSidebar(camera, time, is_playing);
-        rotWidget.DrawSidebar(camera, time, is_playing);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4,0});
+    ImGui::BeginChild("##sidebar", {width, height*4}, false, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("##header", {width, height}, false, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginDisabled(active || !live);
+    const bool add = ImGui::Button("+##add_all") || (shortcuts && actionMgr.IsJustPressed(ActionType::TimelineAddAllKeyframes));
+    bool ok = !add || active || !live || timeline.AddAllKeyframes(time);
+    ImHelpers::TooltipWithShortcut("Add all keys at playhead", config.GetKeybindString(ActionType::TimelineAddAllKeyframes).c_str());
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    const bool canPlay = live && timeline.Document().Count();
+    ImGui::BeginDisabled(!canPlay && !active);
+    const bool clicked = ImGui::Button(active ? "Pause" : "Play", {-1,0});
+    if (clicked || (ownsInput && actionMgr.IsJustPressed(ActionType::TimelinePlayPause))) {
+        const char* source = clicked ? "menu" : "key";
+        if (active) timeline.StopPlay(source);
+        else if (canPlay) timeline.Play(source);
     }
+    ImHelpers::TooltipWithShortcut("Play/Pause", config.GetKeybindString(ActionType::TimelinePlayPause).c_str());
+    ImGui::EndDisabled();
     ImGui::EndChild();
-
-    ImGui::SameLine(0, 0);
-    ImGui::Dummy(ImVec2(spacing, 0));
-    ImGui::SameLine(0, 0);
-
-    const int scroll_height = 14;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(0, 0, 0, 0));
-    ImGui::BeginChild("##lanes", ImVec2(ImGui::GetContentRegionAvail().x, cfg.track_height * 4 + scroll_height), false, ImGuiWindowFlags_HorizontalScrollbar);
-    {
-        ImDrawList* draw_list = ImGui::GetWindowDrawList();
-        ImVec2 pos = ImGui::GetCursorScreenPos();
-        float scroll_x = ImGui::GetScrollX();
-        int track_width = cfg.TrackWidth(max_time);
-        cfg.track_visible_width = ImGui::GetContentRegionAvail().x;
-
-        // Drawing timestamps
-        ImGui::BeginChild("##timestamps", ImVec2(track_width, cfg.track_height));
-        const int seconds = ceil(cfg.PixelsToTime(track_width));
-        const float minor_tick = cfg.pixels_per_second / 10.0f;
-        for (float x = 0.0f; x < track_width; x += minor_tick) {
-            draw_list->AddLine(
-                ImVec2(pos.x + x, pos.y),
-                ImVec2(pos.x + x, pos.y + cfg.track_height * 0.3f),
-                IM_COL32(155, 155, 155, 255)
-            );
-        }
-
-        for (int sec = 0; sec <= seconds; ++sec) {
-            float x = sec * cfg.pixels_per_second;
-
-            draw_list->AddLine(
-                ImVec2(pos.x + x, pos.y),
-                ImVec2(pos.x + x, pos.y + cfg.track_height * 0.5f),
-                IM_COL32(255, 255, 255, 255)
-            );
-
-            draw_list->AddText(
-                ImVec2(pos.x + x + 10, pos.y + cfg.track_height * 0.3f + 2),
-                IM_COL32(255, 255, 255, 255),
-                TimeToString((float)sec).c_str()
-            );
-        }
-        ImGui::EndChild();
-
-        const ImVec4 bg1 = ImVec4(0.06f, 0.06f, 0.07f, 1.00f);
-        const ImVec4 bg2 = ImVec4(0.09f, 0.09f, 0.10f, 1.00f);
-
-        fovWidget.DrawLane(max_time, bg2);
-        posWidget.DrawLane(max_time, bg1);
-        rotWidget.DrawLane(max_time, bg2);
-
-        // Drawing playhead
-        const int tringle_radius = 8;
-        draw_list->AddLine(ImVec2(pos.x + time_pixels, pos.y), ImVec2(pos.x + time_pixels, pos.y + 1000), IM_COL32(255, 255, 255, 255), 1);
-        draw_list->AddTriangleFilled(
-            ImVec2(pos.x + time_pixels - tringle_radius, pos.y),
-            ImVec2(pos.x + time_pixels + tringle_radius, pos.y),
-            ImVec2(pos.x + time_pixels, pos.y + tringle_radius),
-            IM_COL32(255, 255, 255, 255)
-        );
-
-        bool is_dragging = false;
-        bool s = was_clicked_in_timestamps_zone && ImGui::IsMouseDown(ImGuiMouseButton_Left);
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || s) {
-            ImVec2 click_pos = ImGui::GetMousePos();
-
-            int scroll_x = ImGui::GetScrollX();
-            bool is_in_timestamps_zone = click_pos.x > pos.x + scroll_x && click_pos.y > pos.y && click_pos.y < pos.y + cfg.track_height;
-            if (is_in_timestamps_zone || s) {
-                is_dragging = true;
-                int time_in_pixels = click_pos.x - pos.x;
-                timeline.SetTime(cfg.PixelsToTime(cfg.SnapPixelsToGrid(time_in_pixels)));
-                was_clicked_in_timestamps_zone = true;
-                timeline.StopPlay();
-            }
-        }
-        else {
-            was_clicked_in_timestamps_zone = false;
+    const bool editable = !active && !timeline.IsPlaying();
+    ImGui::BeginDisabled(!editable || !live);
+    ok &= fovWidget.DrawSidebar(timeline, time, width, height);
+    ok &= posWidget.DrawSidebar(timeline, time, width, height);
+    ok &= rotWidget.DrawSidebar(timeline, time, width, height);
+    ImGui::EndDisabled();
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("##lanes", {0, height*4 + ImGui::GetStyle().ScrollbarSize}, false, ImGuiWindowFlags_HorizontalScrollbar);
+    if (reset) ImGui::SetScrollX(0);
+    const auto origin = ImGui::GetCursorScreenPos();
+    auto* draw = ImGui::GetWindowDrawList();
+    const float scroll = ImGui::GetScrollX();
+    cfg.track_visible_width = std::max(1, int(ImGui::GetWindowWidth()) - 8);
+    const int pps = cfg.pixels_per_second;
+    const int stride = std::max(1, int(std::ceil(font * 4 / pps)));
+    const int start = std::max(0,int(scroll/pps)/stride*stride);
+    const int end = std::min(int(duration),int((scroll + cfg.track_visible_width)/pps) + 1);
+    const int divisions = stride == 1 && pps >= 60 ? 10 : 1;
+    for (int sec = start; sec <= end; sec += stride) {
+        const float x = origin.x + sec*pps;
+        draw->AddLine({x,origin.y}, {x,origin.y + height/2}, IM_COL32_WHITE);
+        draw->AddText({x+5,origin.y + (height-font)/2}, IM_COL32_WHITE, TimeToString(float(sec)).c_str());
+        for (int i = 1; i < divisions; ++i) {
+            const float minor = x + float(i*pps)/divisions;
+            if (minor > origin.x + cfg.TrackWidth(duration)) break;
+            draw->AddLine({minor,origin.y}, {minor,origin.y + height*0.25f}, IM_COL32(155,155,155,255));
         }
     }
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
+    ImGui::Dummy({float(cfg.TrackWidth(duration))+8,height});
+    if (editable && ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        was_clicked_in_timestamps_zone = true;
+    if (editable && was_clicked_in_timestamps_zone && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        timeline.SetTime(cfg.PixelsToTime(cfg.SnapPixelsToGrid(int(ImGui::GetMousePos().x - origin.x))));
+    else was_clicked_in_timestamps_zone = false;
 
+    const ImVec4 bg1{0.06f,0.06f,0.07f,1}, bg2{0.09f,0.09f,0.10f,1};
+    ok &= fovWidget.DrawLane(duration, height, bg2, editable, reset);
+    ok &= posWidget.DrawLane(duration, height, bg1, editable, reset);
+    ok &= rotWidget.DrawLane(duration, height, bg2, editable, reset);
+    const float x = origin.x + cfg.TimeToPixels(time);
+    draw->AddLine({x,origin.y}, {x,origin.y + height*4}, IM_COL32_WHITE);
+    draw->AddTriangleFilled({x-6,origin.y}, {x+6,origin.y}, {x,origin.y+7}, IM_COL32_WHITE);
+    ImGui::EndChild();
     ImGui::PopStyleVar();
+    if (!ok) {
+        if (ImGui::GetTime() >= errorUntil) LOG_WARN("timeline.edit outcome=rejected reason=range_collision_or_limit limit=%zu", SequenceLimits::Keys);
+        errorUntil = ImGui::GetTime() + 4;
+    }
+    if (ImGui::GetTime() < errorUntil) ImGui::TextWrapped("Check value bounds, overlapping keys or the 18,000-key limit.");
+    else if (!live) ImGui::TextDisabled("Enable freecam to record keys or play.");
     ImGui::End();
 }

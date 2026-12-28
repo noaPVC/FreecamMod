@@ -58,15 +58,21 @@ if(FREECAM_BUILD_TESTS)
     add_executable(FreecamMotionTests tests/motion_test.cpp src/utils/types.cpp)
     target_include_directories(FreecamMotionTests PRIVATE src)
     add_test(NAME shot-motion COMMAND FreecamMotionTests)
+    set(SEQUENCE_SOURCES
+        src/core/timeline/timeline.cpp
+        src/core/timeline/motion.cpp
+        src/core/timeline/sequence.cpp
+    )
     add_executable(FreecamPlaybackTests
         tests/playback.cpp
         src/core/features/path_recorder.cpp
-        src/core/timeline/timeline.cpp
+        src/core/features/flight_observation.cpp
+        ${SEQUENCE_SOURCES}
         src/utils/debug.cpp
         src/utils/types.cpp
     )
     target_include_directories(FreecamPlaybackTests PRIVATE src)
-    target_link_libraries(FreecamPlaybackTests PRIVATE imgui)
+    target_link_libraries(FreecamPlaybackTests PRIVATE imgui Version)
 
     foreach(case IN ITEMS recorder-empty recorder-single recorder-still recorder-hold recorder-tail recorder-mixed
                           timeline-midpoint timeline-end timeline-overshoot timeline-limit)
