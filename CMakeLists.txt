@@ -3,6 +3,7 @@ project(Freecam LANGUAGES CXX ASM_MASM)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+option(FREECAM_DYNAMIC "Offline tagged scenery experiment" OFF)
 option(FREECAM_IGCS "Optional IGCS Connector camera feed and screenshot callbacks" OFF)
 
 file(GLOB_RECURSE SRC CONFIGURE_DEPENDS
@@ -21,6 +22,9 @@ add_library(${PROJECT_NAME} SHARED
  )
 
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(FREECAM_DYNAMIC)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE FREECAM_DYNAMIC)
+endif()
 if(FREECAM_IGCS)
     target_compile_definitions(${PROJECT_NAME} PRIVATE FREECAM_IGCS)
 endif()
@@ -58,11 +62,24 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_BINARY_DIR}/generated
 option(FREECAM_BUILD_TESTS "Build offline camera playback tests" OFF)
 if(FREECAM_BUILD_TESTS)
     enable_testing()
+    if(FREECAM_DYNAMIC)
+        add_executable(FreecamDynamicTests tests/dynamic.cpp src/hook/scenery_draw.cpp
+            src/core/features/flight_observation.cpp src/utils/debug.cpp src/utils/types.cpp)
+        target_compile_definitions(FreecamDynamicTests PRIVATE FREECAM_DYNAMIC)
+        target_include_directories(FreecamDynamicTests PRIVATE src)
+        target_link_libraries(FreecamDynamicTests PRIVATE extern::all d3d12 dxgi d3dcompiler Version)
+        add_test(NAME dynamic-camera COMMAND FreecamDynamicTests camera)
+        add_test(NAME dynamic-render COMMAND FreecamDynamicTests render)
+        set_tests_properties(dynamic-camera dynamic-render PROPERTIES TIMEOUT 45)
+    endif()
     # Real hidden-window D3D12/ImGui menu, with no DLL entry point or installed hooks.
     set(OVERLAY_SOURCES ${SRC})
     list(FILTER OVERLAY_SOURCES EXCLUDE REGEX "/(dllmain|freecam)\\.cpp$")
     add_executable(FreecamOverlayTests tests/overlay_startup.cpp ${OVERLAY_SOURCES} src/hook/daytime_update.asm)
     add_dependencies(FreecamOverlayTests GenerateBuildInfoHeader)
+    if(FREECAM_DYNAMIC)
+        target_compile_definitions(FreecamOverlayTests PRIVATE FREECAM_DYNAMIC)
+    endif()
     target_include_directories(FreecamOverlayTests PRIVATE src ${CMAKE_BINARY_DIR}/generated)
     target_link_libraries(FreecamOverlayTests PRIVATE extern::all d3d12 dxgi d3dcompiler Shell32 Version)
     if(FREECAM_IGCS)

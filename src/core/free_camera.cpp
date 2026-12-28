@@ -1,4 +1,7 @@
 #include "core/free_camera.h"
+#ifdef FREECAM_DYNAMIC
+#include "core/features/scenery_gate.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -73,6 +76,9 @@ void FreeCamera::Update(GameData::GameRend* gameRend, float deltaTime,
     const bool replay = pathRecorder.IsPlaying();
     const bool interpolating = cameraStateManager.IsInterpolating();
     const auto sample = [&](const GameData::Camera* camera) {
+#ifdef FREECAM_DYNAMIC
+        SceneryGate::gate.Update(camera, player, GameDataManager::WorldChrMan.address);
+#endif
         if (flightTrace.IsCapturing()) {
             flightTrace.Record(camera, player, {
                 locked, gameStateManager.IsGameFrozen(), gameStateManager.IsPlayerFrozen(),
@@ -216,6 +222,9 @@ void FreeCamera::DisableCamera(GameData::GameRend* rend) {
     isEnabled = false;
     LOG_INFO("freecam.stop lock_reset=%d", lockRequested.exchange(false));
     flightTrace.Stop("freecam_off");
+#ifdef FREECAM_DYNAMIC
+    SceneryGate::gate.StopCamera();
+#endif
 
     if (pathRecorder.IsRecording()) pathRecorder.EndRecord("freecam_off");
     if (pathRecorder.IsPlaying()) pathRecorder.EndPlay("freecam_off");

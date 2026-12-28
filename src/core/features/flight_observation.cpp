@@ -70,6 +70,16 @@ MapStatus ObserveBlock(Observation& s, uintptr_t player) {
         s.origin = b.local - *s.player;
         return MapStatus::Haligtree;
     }
+#ifdef FREECAM_DYNAMIC
+    // Provisional survey data only. Filtering additionally requires the exact
+    // catalogue block, a matching tagged mesh and a valid source neighborhood.
+    if (DungeonFrame(block)) {
+        s.playerBlock = block;
+        if (!s.camera || !s.player) return MapStatus::NoPose;
+        s.origin = b.local - *s.player;
+        return MapStatus::Dungeon;
+    }
+#endif
     if ((block.area != 60 && block.area != 61) || block.variant != 0) {
         s.playerBlock = block;
         return MapStatus::OtherMap;

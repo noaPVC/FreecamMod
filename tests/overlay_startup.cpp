@@ -3,6 +3,9 @@
 #include "gui/overlay.h"
 #include "build_info.h"
 #include "imgui_internal.h"
+#ifdef FREECAM_DYNAMIC
+#include "gui/scenery_panel.h"
+#endif
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -47,6 +50,15 @@ void Run(const char* config) {
     Overlay::SetRenderCallback([&] {
         ++frames;
         menu->gui.Render();
+#ifdef FREECAM_DYNAMIC
+        // Exercise the real panel in a narrow hidden window without touching a game.
+        ImGui::SetNextWindowSize(ImVec2(252, 390));
+        ImGui::Begin("Scenery fixture");
+        SceneryGate::gate.ready = frames > 1;
+        ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+        SceneryGate::Panel();
+        ImGui::End();
+#endif
     });
     Overlay::InitializeOverlay(menu->camera.GetFlightTrace());
 
@@ -149,6 +161,9 @@ void Run(const char* config) {
         if (occurrences(event) != 1) throw std::runtime_error(event);
     CHECK(occurrences("overlay.frame source=dx12 outcome=submitted") == 2);
     CHECK(occurrences("Menu/Navigation") > 0);
+#ifdef FREECAM_DYNAMIC
+    CHECK(occurrences("panel=Features/CameraScenery") > 0);
+#endif
     CHECK(occurrences("overlay.frame outcome=skipped") == 0);
 }
 }

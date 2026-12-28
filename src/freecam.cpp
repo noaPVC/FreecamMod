@@ -1,4 +1,8 @@
 #include "freecam.h"
+#ifdef FREECAM_DYNAMIC
+#include "core/features/scenery_gate.h"
+#include "hook/scenery_draw.h"
+#endif
 
 #include <algorithm>
 #include <functional>
@@ -39,6 +43,9 @@ bool Freecam::Initialize() {
 
     if (!GameDataManager::Init()) return false;
     freeCamera.Initialize(cfg.GetConfigDirPath());
+#ifdef FREECAM_DYNAMIC
+    SceneryGate::Configure(cfg.GetConfigDirPath());
+#endif
     input.AttachFlightTrace(freeCamera.GetFlightTrace());
     if (!input.HookWndProc(gameWindow)) return false;
 
@@ -81,6 +88,10 @@ void Freecam::Run() {
         auto now = std::chrono::steady_clock::now();
         if (now >= nextDrain) {
             DX12Hook::CheckStartup();
+#ifdef FREECAM_DYNAMIC
+            SceneryGate::gate.Pump();
+
+#endif
             Logger::Drain();
             nextDrain = now + std::chrono::milliseconds(250);
         }

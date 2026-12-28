@@ -13,6 +13,9 @@
 #include "gui/notification_popup.h"
 #include "gui/helpers.h"
 #include "gui/visibility_controls.h"
+#ifdef FREECAM_DYNAMIC
+#include "gui/scenery_panel.h"
+#endif
 #include "gui/capture/capture_panel.h"
 #include "gui/director_controls.h"
 #ifdef FREECAM_IGCS
@@ -494,6 +497,9 @@ void MenuWindow::FeaturesTab::Render() {
             ImGui::TextWrapped("Timeline has input. Hold right mouse over the game or hide the menu [%s].",
                 cfg.GetKeybindString(ActionType::ToggleMenu).c_str());
         if (!freeze.HasTarget()) ImGui::TextWrapped("Choose a freeze target with the cycle shortcut or in Config > freecam.");
+#ifdef FREECAM_DYNAMIC
+        SceneryGate::Panel();
+#endif
         RenderFlightTrace();
         ImGui::PopTextWrapPos();
         ImHelpers::MotionPanel(freeCamera);

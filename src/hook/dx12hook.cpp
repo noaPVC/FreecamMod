@@ -1,4 +1,7 @@
 #include "dx12hook.h"
+#ifdef FREECAM_DYNAMIC
+#include "hook/scenery_draw.h"
+#endif
 
 #include "utils/debug.h"
 #include <MinHook.h>
@@ -233,12 +236,18 @@ namespace DX12Hook {
         if (!Hook(g_executeCommandLists, &hkExecuteCommandLists, (void**)&g_origExecuteCommandLists)) return false;
         if (!Hook(g_resizeBuffers, &hkResizeBuffers, (void**)&g_origResizeBuffers)) return false;
         if (!Hook(g_present, &hkPresent, (void**)&g_origPresent)) return false;
+#ifdef FREECAM_DYNAMIC
+        SceneryGate::Attach(device.Get());
+#endif
 
         return true;
     }
 
     void Uninitialize() {
         LOG_INFO("Uninitializing DX12Hook...");
+#ifdef FREECAM_DYNAMIC
+        SceneryGate::Detach();
+#endif
         if (g_origPresent) MH_RemoveHook(g_present);
         if (g_origResizeBuffers) MH_RemoveHook(g_resizeBuffers);
         if (g_origExecuteCommandLists) MH_RemoveHook(g_executeCommandLists);
