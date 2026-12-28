@@ -23,10 +23,17 @@ $sun=Invoke-LayerCase 'sun' @{AngleX=-30;AngleY=60}
 if ($sun.angles -ne 73 -or $sun.volumes -or $sun.files.Count -ne 2) { throw 'Unexpected light keys.' }
 $volume=Invoke-LayerCase 'fog' @{VolumePercent=25}
 if ($volume.volumes -ne 1 -or $volume.angles -or $volume.files.Count -ne 1) { throw 'Unexpected density keys.' }
-foreach ($bad in @(@{AngleX=5},@{AngleX=20;AngleY=190},@{VolumePercent=101},@{},@{ClearSnowMist=$true})) {
+foreach ($mode in 'Player','Characters','All') {
+    $expected=switch ($mode) { 'Player' {'100'} 'Characters' {'100,101,110,120'} 'All' {'1,2,100,101,110,120'} }
+    $fade=Invoke-LayerCase $mode @{CloseFade=$mode}
+    if ($fade.close_fade -ne $mode -or $fade.files.Count -ne 1 -or ($fade.files[0].ids -join ',') -ne $expected) {
+        throw 'Unexpected fade targets.'
+    }
+}
+foreach ($bad in @(@{CloseFade='World'},@{AngleX=5},@{AngleX=20;AngleY=190},@{VolumePercent=101},@{},@{ClearSnowMist=$true})) {
     $rejected=$false
     try { Invoke-LayerCase $(if ($bad.ClearSnowMist) {'mist'} else {'bad'}) $bad }
     catch { $rejected=$true }
     if (!$rejected) { throw 'Invalid or duplicate layer accepted.' }
 }
-'Atmosphere OK. Checked mist, sun, volume, input limits and refusal to overwrite.'
+'Atmosphere OK. Checked mist, sun, volume, three fade scopes, input limits and refusal to overwrite.'
