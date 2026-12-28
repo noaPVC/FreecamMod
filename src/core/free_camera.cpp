@@ -1,4 +1,5 @@
 #include "core/free_camera.h"
+#include "core/features/capture_projection.h"
 #ifdef FREECAM_DYNAMIC
 #include "core/features/scenery_gate.h"
 #endif
@@ -140,6 +141,8 @@ void FreeCamera::Update(GameData::GameRend* gameRend, float deltaTime,
         CameraLink::session.Camera(isEnabled ? freeCamera : nullptr, locked, busy);
     }
 #endif
+    if (isEnabled && freeCamera!=playerCamera)
+        displayedProjection=CaptureProjection::control.Apply(*freeCamera);
     sample(freeCamera);
 }
 
@@ -214,7 +217,7 @@ void FreeCamera::DisableCamera(GameData::GameRend* rend) {
         LoadCameraState(rend);
     }
 #endif
-    if (displayedShake) LoadCameraState(rend);
+    if (displayedShake || displayedProjection) LoadCameraState(rend);
     ChangeMotion(0, "disable");
     clearRequested = false;
     if (auto* input = Input::GetInstance()) input->SetCameraEnabled(false);

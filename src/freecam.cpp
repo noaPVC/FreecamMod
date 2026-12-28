@@ -44,6 +44,7 @@ bool Freecam::Initialize() {
 
     if (!GameDataManager::Init()) return false;
     freeCamera.Initialize(cfg.GetConfigDirPath());
+    CaptureProjection::control.supported=Flight::DetectBuild()==Flight::Build::Ww2720;
 #ifdef FREECAM_DYNAMIC
     SceneryGate::Configure(cfg.GetConfigDirPath());
 #endif

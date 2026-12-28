@@ -1,5 +1,6 @@
 #pragma once
 #include "capture_size.h"
+#include "core/features/capture_projection.h"
 #include "gui/helpers.h"
 #include <dxgi.h>
 #include <d3d12.h>
@@ -44,6 +45,7 @@ class Control {
     Session session;
     Win32Backend windows;
     int command=int(Command::None);
+    Size requested{};
     std::atomic<bool> monitoring{false}, panel{false};
     uint64_t serial{};
     Stamp nextObserve{},nextPump{};
@@ -70,20 +72,32 @@ public:
         if(now<nextPump) return;
         nextPump=now+std::chrono::milliseconds(60);
         Target t;
+        Size custom{};
         int cmd;
         {
             std::lock_guard lock(guard);
-            t=last; cmd=command; command=int(Command::None);
+            t=last; custom=requested; cmd=command; command=int(Command::None);
         }
-        session.Update(windows,t,now,cmd);
+        session.Update(windows,t,now,cmd,custom);
         std::lock_guard lock(guard);
         view=session.View();
+        const float aspect=(view.stage==Stage::Confirm || view.stage==Stage::Active)
+            ? float(view.request.w)/view.request.h : 0.f;
+        auto& projection=CaptureProjection::control;
+        if (projection.confirmedAspect.exchange(aspect)!=aspect)
+            LOG_INFO("capture.projection source=worker verified_ratio=%.4f applied=%u rejected=%u",aspect,
+                projection.applied.load(),projection.rejected.load());
         if(view.stage==Stage::Ready && command==int(Command::None)) {
             monitoring=false;
             LOG_INFO("capture.idle skipped=%u",skipped.exchange(0));
         }
     }
-    void Shutdown() { session.Shutdown(windows,Clock::now());monitoring=false; }
+    void Shutdown() {
+        auto& projection=CaptureProjection::control;
+        projection.confirmedAspect=0; projection.closeUp=false; projection.fit=false;
+        LOG_INFO("capture.projection source=unload applied=%u rejected=%u",projection.applied.load(),projection.rejected.load());
+        session.Shutdown(windows,Clock::now()); monitoring=false;
+    }
     void Draw() {
         if(!ImGui::CollapsingHeader("Capture resolution")) return;
         panel=true;
@@ -96,25 +110,47 @@ public:
             std::lock_guard lock(guard);
             snapshot=view;t=last;busy=command!=int(Command::None);
         }
-        const auto send=[this](int c) {
+        const auto send=[this](int c,Size size={}) {
             std::lock_guard lock(guard);
-            if(command==int(Command::None)) { command=c;monitoring=true; }
+            if(command==int(Command::None)) { requested=size; command=c;monitoring=true; }
         };
         ImGui::TextWrapped("%s",snapshot.message);
         const bool current = t.id && Clock::now()-t.observed <= std::chrono::milliseconds(1500);
         if(current) ImGui::TextWrapped("DXGI buffer  %d x %d",t.buffer.w,t.buffer.h);
         else ImGui::TextDisabled("Waiting for a fresh buffer");
+        auto& lens=CaptureProjection::control;
+        if (lens.supported) {
+            bool fit=lens.fit,nearShot=lens.closeUp;
+            const bool fitEdit=ImGui::Checkbox("Fit Freecam to verified size",&fit);
+            ImHelpers::Tooltip("Use this aspect ratio on the debug camera during a confirmed resize. Game letterboxing may remain.");
+            const bool nearEdit=ImGui::Checkbox("Close-up clipping (2 cm)",&nearShot);
+            ImHelpers::Tooltip("Reduces near clipping. Character transparency and fade effects are separate.");
+            if(fitEdit || nearEdit) {
+                lens.fit=fit; lens.closeUp=nearShot;
+                LOG_INFO("capture.projection source=menu fit=%d near=%d applied=%u rejected=%u",fit,nearShot,
+                    lens.applied.load(),lens.rejected.load());
+            }
+        }
         ImGui::BeginDisabled(busy);
         if(snapshot.stage==Stage::Ready) {
             static int index=2;
-            constexpr const char* labels[]{"2560 x 1440","2944 x 1656","3840 x 2160  (4K)","7680 x 4320  (8K)"};
+            constexpr const char* labels[]{"2560 x 1440","2944 x 1656","3840 x 2160  (4K)","7680 x 4320  (8K)","Custom / ultrawide"};
+            static_assert(std::size(labels)==Custom+1);
+            static bool allowLarge=false;
+            static int dimensions[2]={3440,1440};
             ImGui::SetNextItemWidth(-1);
-            ImGui::Combo("##CapturePreset",&index,labels,4);
-            ImGui::TextWrapped("Try for 15 seconds. Larger sizes can exceed your GPU memory.");
-            static bool accept8k=false;
-            if(index==3) ImGui::Checkbox("Allow 8K for this attempt",&accept8k);
-            ImGui::BeginDisabled(!current || !t.windowed || (index==3 && !accept8k));
-            if(ImGui::Button("Try resolution")) {send(index);accept8k=false;}
+            if(ImGui::Combo("##CapturePreset",&index,labels,int(std::size(labels)))) allowLarge=false;
+            if(index==Custom) {
+                ImGui::TextUnformatted("Width and height");
+                ImGui::SetNextItemWidth(-1);
+                if (ImGui::InputInt2("##CaptureDimensions",dimensions)) allowLarge=false;
+            }
+            const auto size=index==Custom?Size{dimensions[0],dimensions[1]}:presets[index];
+            if(!ValidSize(size)) ImGui::TextWrapped("640 x 360 to 8192 x 4320. Aspect 0.5 to 4. Maximum 8K pixel count.");
+            else ImGui::TextWrapped("%.3f : 1   Try for 15 seconds. Large sizes may exceed GPU memory.",double(size.w)/size.h);
+            if(Large(size)) ImGui::Checkbox("Allow above 4K this time",&allowLarge);
+            ImGui::BeginDisabled(!current || !t.windowed || !ValidSize(size) || (Large(size) && !allowLarge));
+            if(ImGui::Button("Try resolution")) {send(index,size);allowLarge=false;}
             ImGui::EndDisabled();
         } else {
             ImGui::Text("Window  %d x %d",snapshot.client.w,snapshot.client.h);

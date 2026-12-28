@@ -365,3 +365,9 @@ Build-Layer.ps1 accepts the same sources and a new -Output folder. Put that fold
 In Sequencer > Playback select Once, Loop, Ping-pong or Reverse once before Play. Speed ranges from 0.1 to 4 times normal. Start hold pins the first pose for up to 10 seconds at the start of a run. Pause and resume preserve ping-pong direction. Seeking resets it. Reset playback restores the original behavior. These are session settings. FCSEQ files and channel easing are unchanged. Loops can jump if the first and last poses differ.
 
 Check timeline.transport for the mode index, rate, hold and turn totals. One play ID spans all repetitions, so use Once for strictly increasing trace times. Run sequence-transport and sequence-panel. Verify labels at high DPI and compare a reversed shot with the original while manual movement is locked.
+
+### Windowed capture and framing
+
+Features > Capture resolution > Custom / ultrawide accepts 640–8192 by 360–4320, aspect 0.5–4, up to 33,177,600 pixels. Above 4K pixel count requires a fresh acknowledgement. The 15 second confirmation timer starts only after a new DXGI buffer matches the client. A mismatch or timeout attempts to restore the original window. WW 2.7.2.0 adds two opt-in debug camera settings. Fit Freecam to verified size uses the confirmed ratio until restoration. Close-up clipping reduces the near plane to at most 2 cm and can reduce depth precision. Neither setting disables character fading. Window verification alone cannot prove internal render resolution, eliminate cinematic bars or confirm downsampling.
+
+Run capture-size. Check capture.size, capture.verify, capture.projection and capture.restore. Verify a round object, UI proportions and edges at 3440 x 1440, leave the first attempt to time out and compare the restored window. Test clipping near a wall separately. Keep both camera options off for the baseline.

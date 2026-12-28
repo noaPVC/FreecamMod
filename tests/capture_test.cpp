@@ -100,6 +100,34 @@ int main() try {
         CHECK(api.win.outer==initial.outer && api.win.client==initial.client);
         Logger::Drain();
     }
+    CHECK(!ValidSize({INT_MAX,INT_MAX}) && !ValidSize({8192,4320}) && !ValidSize({1920,0}));
+    CHECK(!ValidSize({640,2000}) && !ValidSize({8180,360}) && Large({5120,2160}));
+    for (Size custom : {Size{3440,1440},Size{5120,1440},Size{7680,2160},Size{1080,1920}}) {
+        Fake window;
+        Session trial;
+        const auto initial=window.win;
+        trial.Update(window,{3,{1920,1080},true,1,t},t,Custom,custom);
+        CHECK(window.win.client==custom);
+        trial.Update(window,{3,custom,true,2,t+1s},t+1s,-1);
+        CHECK(trial.View().stage==Stage::Confirm);
+        trial.Update(window,{3,custom,true,3,t+16s},t+16s,-1);
+        CHECK(window.win.outer==initial.outer);
+    }
+    GameData::Camera debug{};
+    debug.renderDistance=800;
+    float original[2]={16.f/9,.1f};
+    std::memcpy(debug.pad3,original,sizeof(original));
+    CaptureProjection::Control lens;
+    lens.fit=lens.closeUp=true;
+    lens.confirmedAspect=3440.f/1440;
+    CHECK(!lens.Apply(debug));
+    lens.supported=true;
+    CHECK(lens.Apply(debug));
+    float result[2]{};
+    std::memcpy(result,debug.pad3,sizeof(result));
+    CHECK(result[0]==3440.f/1440 && result[1]==.02f && debug.renderDistance==800);
+    debug.renderDistance=.01f;
+    CHECK(!lens.Apply(debug) && lens.rejected==1);
     Fake api;
     Session s;
     Target target{3,{1920,1080},false,1,t};
@@ -118,8 +146,8 @@ int main() try {
     const std::string text((std::istreambuf_iterator<char>(log)), {});
     for (auto event : {"panel=Features/CaptureResolution", "capture.verify outcome=matched",
         "capture.verify outcome=timeout","capture.restore outcome=verified","capture.restore outcome=unconfirmed",
-        "capture.request source=menu outcome=rejected","capture.restore source=unload"})
+        "capture.request source=menu outcome=rejected","capture.restore source=unload","capture.size source=menu custom=1","reason=dimensions"})
         CHECK(text.find(event) != text.npos);
-    std::cout << "4 presets, 28 restore paths, 5 refusal paths passed\n";
+    std::cout << "4 presets, 4 custom sizes, projection and restore paths passed\n";
     return 0;
 } catch(const std::exception& e){std::cerr<<e.what();return 1;}

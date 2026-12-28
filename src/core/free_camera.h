@@ -177,13 +177,14 @@ public:
         auto* freeCamera = gameRend->csDebugCam;
         if (isEnabled && freeCamera) {
             *freeCamera = savedCameraState;
-            displayedShake = false;
+            displayedShake = displayedProjection = false;
         }
     }
 
 private:
     std::atomic<bool> clearRequested{false};
     bool displayedShake = false;
+    bool displayedProjection = false;
     double manualSeconds = 0;
     float timelineSeconds = 0;
     Flight::Timing traceTiming{};

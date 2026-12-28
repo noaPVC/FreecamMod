@@ -17,6 +17,12 @@ struct Rect {
     bool operator==(const Rect&) const = default;
 };
 constexpr std::array<Size,4> presets{{{2560,1440},{2944,1656},{3840,2160},{7680,4320}}};
+constexpr int Custom=int(presets.size());
+constexpr bool ValidSize(Size s) {
+    return s.w>=640 && s.h>=360 && s.w<=8192 && s.h<=4320 &&
+           s.w*2>=s.h && s.w<=s.h*4 && s.w*s.h<=7680*4320;
+}
+constexpr bool Large(Size s) { return ValidSize(s) && s.w*s.h>3840*2160; }
 struct Target {
     uintptr_t id{};
     Size buffer{};
@@ -70,21 +76,28 @@ public:
         Ready("Capture ended.");
     }
     // Called only by the mod worker. No camera state or swap-chain mutators.
-    void Update(Backend& api, Target t, Stamp now, int request) {
+    void Update(Backend& api, Target t, Stamp now, int request, Size custom={}) {
         using namespace std::chrono_literals;
         const bool current=t.id && t.windowed && now>=t.observed && now-t.observed<=1500ms;
         if(!id) {
             state.buffer=t.buffer;
             if(request<0) return;
+            const auto target=request<Custom ? presets[request] : custom;
+            if(request>Custom || !ValidSize(target)) {
+                Ready("Unsupported capture dimensions.");
+                LOG_WARN("capture.request source=menu outcome=rejected reason=dimensions width=%d height=%d",target.w,target.h);
+                return;
+            }
             Window win{};
-            if(request>=int(presets.size()) || !current || !t.buffer.w || !t.buffer.h ||
+            if(!current || !t.buffer.w || !t.buffer.h ||
                !api.Inspect(t.id,win) || win.client.w<=0 || win.client.h<=0 ||
                win.outer.w<win.client.w || win.outer.h<win.client.h) {
                 Ready("Cannot resize. Use a normal, unmaximized game window.");
                 LOG_WARN("capture.request source=menu outcome=rejected reason=window current=%d",current);
                 return;
             }
-            const auto target=presets[request];
+            LOG_INFO("capture.size source=menu custom=%d width=%d height=%d aspect=%.4f",request==Custom,
+                     target.w,target.h,double(target.w)/target.h);
             if(win.client==target && t.buffer==target) {
                 state.message="Already at this size.";
                 LOG_INFO("capture.request source=menu outcome=unchanged");
