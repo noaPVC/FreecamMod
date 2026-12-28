@@ -81,9 +81,18 @@ void STDMETHODCALLTYPE BindVertex(List* list, Id first, Id n, const Vertex* v) {
     vertex(list, first, n, v);
 }
 bool Filter(List* list, Id count, Id instances, Id start, INT base, Id instance) {
-    if (count < 3000 || !gate.ready.load(std::memory_order_acquire)) return false;
+    if (count < 240 || !gate.ready.load(std::memory_order_acquire)) return false;
     auto& p=gate.terrain;
     if (const auto stamp=p.stamp.load(std::memory_order_relaxed)) {
+        if (gate.architecture.Possible(count)) {
+            const auto* b=Lookup(list);
+            const bool valid=b && !start && !base && !instance && b->width==2 &&
+                b->ibStart && b->vbStart>b->ibStart && b->ib>b->vb &&
+                b->vbStart-b->ibStart==b->ib-b->vb;
+            gate.architecture.Observe(valid?Coverage::Key{count,b->ib,b->vb,b->stride}:Coverage::Key{},
+                                      instances,valid,Now()-stamp>Expiry);
+        }
+        if (count<3000) return false;
         for (unsigned i=0;i<p.layouts.size();++i) {
             const auto& shape=p.layouts[i];
             if (count!=shape.indices) continue;
@@ -227,6 +236,14 @@ void Configure(const std::filesystem::path& dir) {
             LOG_INFO("terrain.load source=profile result=%s levels=3 expiry_ms=%llu elapsed_ms=%.2f",
                 ok?"ok":"ignored",Expiry,std::chrono::duration<double,std::milli>(Clock::now()-start).count());
         } else if (ec) LOG_WARN("terrain.load source=profile result=unavailable error=%d",ec.value());
+        ec.clear();
+        const auto topology=dir/"architecture.txt";
+        if (gate.configured && std::filesystem::exists(topology,ec)) {
+            const bool ok=gate.architecture.Load(topology,gate.terrain.tile);
+            LOG_INFO("architecture.load source=profile result=%s layouts=%u limit=%u mode=observe elapsed_ms=%.2f",
+                ok?"ok":"ignored",gate.architecture.size,ArchitectureProbe::Capacity,
+                std::chrono::duration<double,std::milli>(Clock::now()-start).count());
+        } else if (ec) LOG_WARN("architecture.load source=profile result=unavailable error=%d",ec.value());
         const auto& db=gate.coverage;
         LOG_INFO("coverage.load source=profile result=%s maps=%zu expanded=%u assets=%u models=%u layouts=%u boxes=%u elapsed_ms=%.2f",
             gate.configured.load()?"ok":"unavailable",db.areas.size(),db.expanded,db.assets,db.pieces,db.layouts,

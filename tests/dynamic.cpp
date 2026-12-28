@@ -33,6 +33,19 @@ void Camera() {
     field.readFailed=true;
     gate.terrain.Sample(field,502);
     CHECK(!gate.terrain.stamp && gate.terrain.samples==1);
+    auto checkArch=[&](const char* body){
+        std::ofstream(dir/"architecture.txt") << body;
+        return gate.architecture.Load(dir/"architecture.txt",gate.terrain.tile);
+    };
+    CHECK(!checkArch("FCARCH1 60 43 52 1 0 180756 1466368 1104848 36"));
+    CHECK(!checkArch("FCARCH1 60 44 52 1 24 180756 1466368 1104848 36"));
+    CHECK(!checkArch("FCARCH1 60 44 52 2 0 180756 1466368 1104848 36 1 180756 1466368 1104848 36"));
+    CHECK(!checkArch("FCARCH1 60 44 52 1 0 180756 1466368 1104848 36 junk"));
+    CHECK(!gate.architecture.Possible(180756));
+    CHECK(checkArch("FCARCH1 60 44 52 1 2 180756 1466368 1104848 36"));
+    CHECK(gate.architecture.Possible(180756));
+    gate.architecture.Observe({180756,1466368,1104848,36},3,true,false);
+    CHECK(gate.architecture.batched==1 && gate.architecture.counts[2]==1);
     std::ofstream(dir / "scenery.txt") << "FCVIS1 15 0 0 0 175 2\nm1_1 1\n-1 -1 5 1 1 10\nm2_2 1\n-1 -1 -10 1 1 -5\n";
     auto write = [&](const char* body) {
         std::ofstream(dir / "dynamic.txt") << "FCGATE1 175 2 40 48 520 5\nm1_1 180756 30690 36\n" << body;
@@ -205,10 +218,47 @@ void AutoCamera() {
     CHECK(std::any_of(log.begin(),log.end(),[](auto& line){return line.find("coverage.state source=auto-fixture")!=std::string::npos;}));
 }
 
+// Optional local integration case. Verify a generated catalogue through the
+// production reader without shipping game data or needing a graphics device.
+void CheckCatalogue(const fs::path& dir) {
+    TerrainProbe tile;
+    ArchitectureProbe probe;
+    CHECK(tile.Load(dir/"terrain.txt"));
+    CHECK(probe.Load(dir/"architecture.txt",tile.tile));
+    std::array<unsigned,ArchitectureProbe::Families*ArchitectureProbe::Levels> expected{};
+    for(unsigned i=0;i<probe.size;++i) {
+        const auto& row=probe.rows[i];
+        CHECK(probe.Possible(row.key.indices));
+        ++expected[row.slot];
+        // A known index count with a different buffer length must still pass
+        // through uncounted. No valid vertex view can have an odd byte size.
+        auto wrong=row.key;
+        wrong.vb^=1;
+        probe.Observe(wrong,1,true,false);
+    }
+    CHECK(probe.rejected==probe.size);
+    constexpr unsigned repeats=4096;
+    const auto start=Clock::now();
+    for(unsigned r=0;r<repeats;r++) for(unsigned i=0;i<probe.size;++i) {
+        const auto& row=probe.rows[i];
+        probe.Observe(row.key,1,true,false);
+    }
+    const auto ns=std::chrono::duration<double,std::nano>(Clock::now()-start).count();
+    for(unsigned i=0;i<expected.size();++i)
+        CHECK(probe.counts[i]==uint64_t(repeats)*expected[i]);
+    CHECK(!probe.expired && !probe.batched && probe.rejected==probe.size);
+    std::cout << "architecture.fixture rows=" << probe.size << " matches=" << probe.size*repeats
+              << " bad_lengths=" << probe.rejected << " matcher_mean_ns=" << ns/(probe.size*repeats) << '\n';
+}
+
 void Render();
 int main(int argc, char** argv) try {
     CHECK(argc >= 2);
     if (std::string_view(argv[1]) == "camera") { Camera(); AutoCamera(); }
+    else if (std::string_view(argv[1]) == "architecture") {
+        CHECK(argc==3);
+        CheckCatalogue(argv[2]);
+    }
     else Render();
     std::cout << "dynamic." << argv[1] << " ok\n";
     return 0;
@@ -291,6 +341,9 @@ void Render() {
     gate.configured = true;
     gate.terrain.tile={60,44,52,0};
     gate.terrain.layouts[0]=tag;
+    gate.architecture.rows[0]={{tag.indices,total,tail,tag.stride},0};
+    gate.architecture.possible[tag.indices%ArchitectureProbe::Buckets]=true;
+    gate.architecture.size=1;
     gate.profile.parts[0] = tag;
     gate.profile.count = 1;
     CHECK(MH_Initialize() == MH_OK);
@@ -359,11 +412,16 @@ void Render() {
     Detach();
     CHECK(MH_Uninitialize() == MH_OK);
     CHECK(gate.terrain.matches[0]==1 && gate.terrain.rejected==2 && gate.terrain.expired==1);
+    CHECK(gate.architecture.counts[0]==1 && gate.architecture.rejected==2 && gate.architecture.expired==1);
     CHECK(!gate.terrain.stamp);
     CHECK(ok && gate.checked == n-2 && gate.rejected == 3 && gate.rejectedFlags == 96);
     CHECK(gate.hidden == 4 && gate.matched == 11 && gate.packed == 6 && gate.separate == 5);
     Logger::Drain();
     auto lines = Logger::GetLogLines();
+    CHECK(std::any_of(lines.begin(), lines.end(), [](const auto& line) {
+        return line.find("architecture.draw source=detach")!=std::string::npos &&
+            line.find("a=1/0/0")!=std::string::npos;
+    }));
     CHECK(std::any_of(lines.begin(), lines.end(), [](const auto& line) {
         return line.find("terrain.draw source=detach")!=std::string::npos &&
             line.find("small=1 medium=0 large=0 rejected=2 expired=1")!=std::string::npos;

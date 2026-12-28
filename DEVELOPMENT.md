@@ -401,6 +401,26 @@ On an offline FREECAM_GRID build, enable **Adapt to GPU budget** and wait for No
 
 `grid.compact` logs the option, current hold, cumulative successful projections with a retained request, losses, capacity fallbacks and sampled small/medium/large inventory sizes. On loss or no room, the normal camera search takes over until the next tile. If the engine drops a required request while preparing the projection, streaming disarms. The 768 m limit, 200 ms freshness check, stationary anchor, four spare requests and pressure cutoff still apply. The mode cannot promise that only one tile is resident. A transition can briefly load more tiles. Check both `grid.inventory` churn and `grid.work` time alongside memory and frame times. Run the grid-policy and grid-integration tests. Verify the checkbox and wrapped status in Features → Camera scenery at the current DPI before relying on them. In-game layout and effects are pending.
 
+### Forbidden Lands architecture experiment
+
+Use the West flight with the same stationary character and m60_44_52_00 terrain profile. Run PowerShell 7.4+ with the loose roots in launcher priority order, ending with the unpacked game. Use a new output directory outside the inputs on each run.
+
+~~~powershell
+$roots = @('D:\ME2\mod', 'D:\ER\Game')
+./tools/coverage/Build-Architecture.ps1 -Smithbox 'D:\Tools\Smithbox' -Layers $roots -Output 'D:\Tests\Survey' -Mode Observe
+./tools/coverage/Test-Architecture.ps1 -Smithbox 'D:\Tools\Smithbox' -Layers $roots -Scratch 'D:\Tests'
+~~~
+
+Copy the generated architecture.txt beside terrain.txt only in the matching offline profile. For Materials or Geometry, select the generated overlay as its first mod layer. Keep each experiment separate. These optional startup overrides apply to all uses of the selected assets in that profile, even without Freecam. The runtime budget guard cannot unload an override. Restart via the original launcher to remove it. Keep generated files local.
+
+* Observe generates only the draw catalogue and proof. No render changes.
+* Materials reuses seven existing BC1 color mip chains up to 1024 px. It keeps normal maps and masks untouched. LimitMiB caps the extra compressed payload at 4 MiB by default. This is a file budget. Measure actual memory and texture quality separately.
+* Geometry reuses medium faces for matching far material slots of three static meshes. It preserves the near and medium geometry and the number of face sets. Reversing the change on the reread output must restore the exact original FLVER. MaxTriangles caps estimated extra far triangles for one pass across ten placements in the two surveyed parent maps, counting a story variant once. The estimate excludes other maps, other placements and additional rendering passes.
+
+`architecture.load` must succeed. Compare `architecture.draw` deltas across a full approach and return. The eight columns a through h follow proof.json model order. Each triple counts high, medium and far submissions on the sampled tile. Matching requires the exact index count, buffer lengths, stride and common end of packed 16-bit views. The bounded candidate filter also sees unrelated draws. Rejected includes these and expired indicates a stale sample. Batched counts submissions containing multiple instances. A match cannot identify a placement, texture mip or visible pixel. The probe never suppresses a draw. Run dynamic-camera and dynamic-render, then confirm matched camera holds, the wall's silhouette, surface detail, p95/p99 gaps, memory and recovery after toggling. These experiments are unverified in-game until that comparison.
+
+Run `FreecamDynamicTests.exe architecture <profile>/Freecam` to check every generated layout and a one-byte mismatch through the Release parser. The matcher timing measures a warm CPU lookup and counter increment only. It excludes DirectX, binding checks, GPU work and contention.
+
 ### Playback transport
 
 In Sequencer > Playback select Once, Loop, Ping-pong or Reverse once before Play. Speed ranges from 0.1 to 4 times normal. Start hold pins the first pose for up to 10 seconds at the start of a run. Pause and resume preserve ping-pong direction. Seeking resets it. Reset playback restores the original behavior. These are session settings. FCSEQ files and channel easing are unchanged. Loops can jump if the first and last poses differ.

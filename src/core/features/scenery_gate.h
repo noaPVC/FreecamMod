@@ -81,6 +81,66 @@ struct TerrainProbe {
     }
 };
 
+// Optional, read-only survey of shared architecture models at the terrain
+// probe's tile. A match counts a submission, not a particular placement or
+// a visible pixel. The table is built before installing the draw callbacks.
+struct ArchitectureProbe {
+    static constexpr unsigned Families=8, Levels=3, Capacity=384, Buckets=2048;
+    struct Row { Coverage::Key key{}; unsigned slot{}; };
+    std::array<Row,Capacity> rows{};
+    std::array<bool,Buckets> possible{};
+    std::atomic<uint64_t> counts[Families*Levels]{};
+    std::atomic<uint64_t> rejected{}, expired{}, batched{};
+    unsigned size{};
+    bool Load(const std::filesystem::path& path, Flight::Block tile) {
+        size=0;
+        possible.fill(false);
+        std::ifstream in(path,std::ios::binary|std::ios::ate);
+        if (!in || in.tellg()<=0 || in.tellg()>32768 || !tile.area) return false;
+        in.seekg(0);
+        in.imbue(std::locale::classic());
+        std::string magic;
+        unsigned area,x,z,n;
+        if (!(in>>magic>>area>>x>>z>>n) || magic!="FCARCH1" || area!=tile.area ||
+            x!=tile.x || z!=tile.z || !n || n>Capacity) return false;
+        for(unsigned i=0;i<n;++i) {
+            auto& [key,slot]=rows[i];
+            auto& [indices,ib,vb,stride]=key;
+            if (!(in>>slot>>indices>>ib>>vb>>stride) || slot>=Families*Levels ||
+                indices<240 || indices>3000000 || indices%3 || ib>268435456 || ib<=vb ||
+                vb<3*stride || stride<12 || stride>128 || stride%4 || ib%16 || vb%16 ||
+                ib-vb<indices*2 || (i && !(rows[i-1].key<key))) return false;
+            possible[indices%Buckets]=true;
+        }
+        in>>std::ws;
+        if(!in.eof()) return false;
+        size=n;
+        return true;
+    }
+    bool Possible(unsigned count) const { return size && possible[count%Buckets]; }
+    void Observe(Coverage::Key key,unsigned instances,bool valid,bool stale) {
+        auto it=std::lower_bound(rows.begin(),rows.begin()+size,key,
+            [](const Row& row,const Coverage::Key& k){ return row.key<k; });
+        if (stale) ++expired;
+        else if (!valid || !instances || it==rows.begin()+size || it->key!=key) ++rejected;
+        else {
+            if (instances>1) ++batched;
+            ++counts[it->slot];
+        }
+    }
+    void Report(const char* source) const {
+        if (!size) return;
+        LOG_INFO("architecture.draw source=%s layouts=%u rejected=%llu expired=%llu batched=%llu "
+            "a=%llu/%llu/%llu b=%llu/%llu/%llu c=%llu/%llu/%llu d=%llu/%llu/%llu "
+            "e=%llu/%llu/%llu f=%llu/%llu/%llu g=%llu/%llu/%llu h=%llu/%llu/%llu",
+            source,size,rejected.load(),expired.load(),batched.load(),
+            counts[0].load(),counts[1].load(),counts[2].load(),counts[3].load(),counts[4].load(),counts[5].load(),
+            counts[6].load(),counts[7].load(),counts[8].load(),counts[9].load(),counts[10].load(),counts[11].load(),
+            counts[12].load(),counts[13].load(),counts[14].load(),counts[15].load(),counts[16].load(),counts[17].load(),
+            counts[18].load(),counts[19].load(),counts[20].load(),counts[21].load(),counts[22].load(),counts[23].load());
+    }
+};
+
 struct Profile {
     Flight::Scenery scene;
     std::array<Shape, Limit> parts{};
@@ -135,6 +195,7 @@ struct Gate {
     Profile profile;
     Coverage coverage;
     TerrainProbe terrain;
+    ArchitectureProbe architecture;
     std::atomic<bool> ready{}, configured{};
     std::atomic<Mode> mode{Mode::Follow};
     std::atomic<unsigned> range{350};
@@ -233,6 +294,7 @@ struct Gate {
     }
     void Report(const char* source) const {
         terrain.Report(source);
+        architecture.Report(source);
         const auto s = Read(Now());
         const auto n = updates.load();
         if (coverage.Enabled()) {
