@@ -58,8 +58,8 @@ bool Freecam::Initialize() {
     if (!DX12Hook::Initialize(gameWindow))
         LOG_ERROR("ui.start source=game stage=hooks outcome=failed camera=available");
 
-    cfg.AddReloadCallback([this]() { freeCamera.OnConfigReload(); });
-    cfg.AddReloadCallback([this]() { this->OnConfigReload(); });
+    cfg.AddReloadCallback([this](const char*) { freeCamera.OnConfigReload(); });
+    cfg.AddReloadCallback([this](const char*) { this->OnConfigReload(); });
 
     return true;
 }
@@ -149,7 +149,7 @@ void Freecam::ProcessInput(GameData::GameRend* gameRend, float deltaTime) {
     if (!freeCamera.IsEnabled()) return;
 
     // FrameStepper
-    if (IsPressed(StepFrames) || input.IsGamepadPressed(XINPUT_GAMEPAD_DPAD_DOWN)) {
+    if (IsPressed(StepFrames) || input.IsGamepadPressed(Pad::Action::Step)) {
         constexpr float holdWaitTime = 1.0f;
         if (frameStepperTimePressed <= 0 || frameStepperTimePressed >= holdWaitTime) {
             freeCamera.StepFrames();
@@ -163,17 +163,17 @@ void Freecam::ProcessInput(GameData::GameRend* gameRend, float deltaTime) {
     freeCamera.SetMouseDelta(isDefaultSource ? input.GetMouseDelta() : 0);
     freeCamera.SetGamepadDelta(isDefaultSource ? input.GetThumbRight() : 0);
 
-    freeCamera.SetIsSprinting(IsPressed(Sprint) || input.IsGamepadPressed(XINPUT_GAMEPAD_X));
+    freeCamera.SetIsSprinting(IsPressed(Sprint) || input.IsGamepadPressed(Pad::Action::Sprint));
     if (IsJustPressed(ToggleFreeze)) freeCamera.ToggleFreeze();
-    if (IsJustPressed(ResetSettings) || input.IsGamepadJustPressed(XINPUT_GAMEPAD_Y)) freeCamera.ResetCameraState(gameRend);
+    if (IsJustPressed(ResetSettings) || input.IsGamepadJustPressed(Pad::Action::Reset)) freeCamera.ResetCameraState(gameRend);
     if (IsJustPressed(ReloadConfig)) cfg.Reload();
 
-    if (input.IsGamepadJustPressed(XINPUT_GAMEPAD_DPAD_UP)) {
+    if (input.IsGamepadJustPressed(Pad::Action::Weather)) {
         hookManager.GetDaytimeUpdateCave().ToggleCycleWeatherTime();
     }
 
-    if (IsJustPressed(StartEndRecording) || input.IsGamepadJustPressed(XINPUT_GAMEPAD_DPAD_LEFT)) freeCamera.GetPathRecorder().Record();
-    if (IsJustPressed(StartEndPlayingRecording) || input.IsGamepadJustPressed(XINPUT_GAMEPAD_DPAD_RIGHT)) freeCamera.GetPathRecorder().PlayRecord();
+    if (IsJustPressed(StartEndRecording) || input.IsGamepadJustPressed(Pad::Action::Record)) freeCamera.GetPathRecorder().Record();
+    if (IsJustPressed(StartEndPlayingRecording) || input.IsGamepadJustPressed(Pad::Action::Replay)) freeCamera.GetPathRecorder().PlayRecord();
 
     float3 velocity = 0;
     float rollVelocity = 0;
@@ -183,12 +183,12 @@ void Freecam::ProcessInput(GameData::GameRend* gameRend, float deltaTime) {
         const float moveForward = IsPressed(MoveForward) - IsPressed(MoveBackward) + thumbLeft.y;
         const float moveRight   = IsPressed(MoveRight)   - IsPressed(MoveLeft)     + thumbLeft.x;
         const float moveUp      = IsPressed(MoveUp)      - IsPressed(MoveDown) 
-                                + input.IsGamepadPressed(XINPUT_GAMEPAD_A)
-                                - input.IsGamepadPressed(XINPUT_GAMEPAD_B);
+                                + input.IsGamepadPressed(Pad::Action::Up)
+                                - input.IsGamepadPressed(Pad::Action::Down);
 		velocity = { moveRight, moveUp, moveForward };
 
         rollVelocity = IsPressed(TiltLeft) - IsPressed(TiltRight)
-            + input.IsGamepadPressed(XINPUT_GAMEPAD_LEFT_SHOULDER) - input.IsGamepadPressed(XINPUT_GAMEPAD_RIGHT_SHOULDER);
+            + input.IsGamepadPressed(Pad::Action::TiltLeft) - input.IsGamepadPressed(Pad::Action::TiltRight);
 
         zoomVelocity = IsPressed(ZoomOut) - IsPressed(ZoomIn)
             + input.GetLeftTrigger() - input.GetRightTrigger() - IsPressed(ScrollZoomModifier) * scrollDelta;

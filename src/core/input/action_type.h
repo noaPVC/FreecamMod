@@ -32,7 +32,11 @@
     X(TimelinePlayPause) \
     X(TimelineAddAllKeyframes) \
     X(TimelineDeleteSelectedKeyframes) \
-    X(TimelineSelectAllKeyframes)
+    X(TimelineSelectAllKeyframes) \
+    X(ToggleMovementLock) \
+    X(ResetRoll) \
+    X(CycleFreezeTarget) \
+    X(MarkVisibility)
 
 enum class ActionType : int8_t {
 #define X(name) name,

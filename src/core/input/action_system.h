@@ -11,8 +11,7 @@
 
 class Action {
 public:
-	static constexpr int MAX_KEYS = 4;
-	using Keys = FixedVec<int, MAX_KEYS>;
+	using Keys = Input::Keys;
 
 private:
 	ActionType type;
@@ -27,6 +26,10 @@ public:
 	const Keys& GetRequiredKeys() const { return keysRequired; }
 	const Keys& GetRestrictedKeys() const { return keysRestricted; }
 	const char* GetName() const { return ActionTypeName[static_cast<int8_t>(type)]; }
+
+	static bool IsModifier(int key) {
+		return key == VK_CONTROL || key == VK_SHIFT || key == VK_MENU;
+	}
 
 	bool IsPressed(const Input& input) const {
 		if (keysRequired.empty() && keysRestricted.empty()) return false;
@@ -64,10 +67,11 @@ private:
 class ActionManager {
 	std::array<std::optional<Action>, static_cast<size_t>(ActionType::Count)> actions{};
 
-	const Input& input;
+	Input& input;
 
-public:	
-	ActionManager(const Input& input) : input(input) {}
+public:
+	ActionManager(Input& input) : input(input) {}
+    void PublishGamepad(uint64_t layout) { input.BindGamepad(layout); }
 
 	bool IsPressed(ActionType actionType) const {
 		const auto& action = actions[static_cast<size_t>(actionType)];
@@ -81,5 +85,16 @@ public:
 
 	void BindAction(const Action& action) {
 		actions[static_cast<size_t>(action.GetType())] = action;
+	}
+
+	void PublishCommands(const char* rollIssue, const char* cycleIssue, const char* markIssue) {
+		using enum ActionType;
+		input.BindCommands(*GetAction(ToggleFreeze), *GetAction(CycleFreezeTarget),
+			*GetAction(ResetSettings), *GetAction(ResetRoll), rollIssue, cycleIssue,
+			&*GetAction(MarkVisibility), markIssue, &*GetAction(ToggleMenu));
+	}
+
+	const std::optional<Action>& GetAction(ActionType type) const {
+		return actions[static_cast<size_t>(type)];
 	}
 };

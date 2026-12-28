@@ -4,6 +4,8 @@
 #include <optional>
 #include <type_traits>
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 
 #include "utils/debug.h"
 
@@ -36,12 +38,12 @@ class ConVar : public IConVar {
     const char* section{};
     const T defaultValue{};
 
-    T value{};
+    std::atomic<T> value{};
 
     std::optional<T> minValue{};
     std::optional<T> maxValue{};
 
-    bool wasChangedByUI = false;
+    std::atomic<bool> wasChangedByUI{false};
 
 public:
     ConVar(
@@ -68,6 +70,12 @@ public:
     const char* GetSection() const override { return section; }
 
     void SetValue(T newValue) {
+        if constexpr (std::is_floating_point_v<T>) {
+            if (!std::isfinite(newValue)) {
+                LOG_WARN("config.parse option=%s reason=nonfinite recovery=default", name);
+                newValue = defaultValue;
+            }
+        }
         if (minValue) newValue = std::max<T>(newValue, *minValue);
         if (maxValue) newValue = std::min<T>(newValue, *maxValue);
         value = newValue;
@@ -87,7 +95,7 @@ public:
             else if constexpr (std::is_same_v<T, bool>) parsedValue = (str == "true" || str == "1");
         }
         catch (...) { 
-			LOG_ERROR("Failed to parse value \"%s\" for ConVar \"%s\", using default value \"%s\"", str.c_str(), name, GetDefaultValueString());
+			LOG_ERROR("config.parse option=%s recovery=default", name);
             parsedValue = defaultValue; 
         }
 
@@ -108,7 +116,7 @@ public:
             return value ? "true" : "false";
         }
         else {
-            return std::to_string(value);
+            return std::to_string(value.load());
         }
     }
 
@@ -117,9 +125,7 @@ public:
     }
 
     bool ConsumeWasChangedByUI() override {
-        bool was = wasChangedByUI;
-        wasChangedByUI = false;
-        return was;
+        return wasChangedByUI.exchange(false);
     }
 
     bool IsValueDefault() const override { 

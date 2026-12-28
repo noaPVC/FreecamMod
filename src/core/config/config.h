@@ -4,6 +4,8 @@
 #include <optional>
 #include <functional>
 #include <array>
+#include <atomic>
+#include <mutex>
 
 #include "mini/ini.h"
 
@@ -21,11 +23,17 @@ public:
     };
 
     bool Initialize(HMODULE hModule, ActionManager& actionMgr);
-    void Reload();
+    void Reload(const char* source = "config");
+    Pad::Layout ControllerBindings() { std::lock_guard lock(iniMutex); return pad; }
+    bool AssignButton(size_t action, size_t button);
+    const char* MovementLockConflict() const { return lockConflict.load(); }
+    const char* ResetRollConflict() const { return rollConflict.load(); }
+    const char* CycleFreezeConflict() const { return cycleConflict.load(); }
+    const char* MarkConflict() const { return markConflict.load(); }
 
     std::filesystem::path GetConfigDirPath() const { return modDirectoryPath; }
 
-    void AddReloadCallback(std::function<void()> callback) {
+    void AddReloadCallback(std::function<void(const char*)> callback) {
         onReloadCallbacks.push_back(std::move(callback));
     }
 
@@ -48,10 +56,18 @@ public:
 	}
 
 private:
+    Pad::Layout pad;
+    void PublishPad(Pad::Layout next, const char* source, bool force);
     ActionManager* actionMgr = nullptr;
-    std::vector<std::function<void()>> onReloadCallbacks;
+    std::atomic<const char*> lockConflict{nullptr};
+    std::atomic<const char*> rollConflict{nullptr};
+    std::atomic<const char*> cycleConflict{nullptr};
+    std::atomic<const char*> markConflict{nullptr};
+    int lastLockKey = -1;
+    std::vector<std::function<void(const char*)>> onReloadCallbacks;
 
     std::optional<mINI::INIFile> file{};
+    std::mutex iniMutex;
     mINI::INIStructure ini;
 
     std::filesystem::path dllPath;
@@ -93,6 +109,10 @@ private:
         Keybind{"timeline_add_all_keyframes", Action{ TimelineAddAllKeyframes, { 'O' }}},
         Keybind{"timeline_delete_selected_keyframes", Action{ TimelineDeleteSelectedKeyframes, { 'X'}}},
         Keybind{"timeline_select_all_keyframes", Action{ TimelineSelectAllKeyframes, { VK_CONTROL, 'A' }}},
+        Keybind{"toggle_movement_lock", Action{ ToggleMovementLock, { 'L' }}},
+        Keybind{"reset_roll", Action{ ResetRoll, { VK_CONTROL, 'R' }}},
+        Keybind{"cycle_freeze_target", Action{ CycleFreezeTarget, { VK_CONTROL, 'P' }}},
+        Keybind{"mark_visibility", Action{ MarkVisibility, { VK_F6 }}},
     };
 
     bool ValidateKeybindOrder() {
@@ -108,9 +128,10 @@ private:
     bool findDllPath(HMODULE hModule);
 
     Action ReadKeybind(const Keybind& keybind);
+    const char* FindShortcutConflict(ActionType shortcut) const;
     void UpdateConVar(IConVar* conVar);
 
-    int ParseKey(std::string key);
+    int ParseKey(std::string key, bool strict = false);
     std::string KeyToString(int key);
 
     struct KeyPair {
