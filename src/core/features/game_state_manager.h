@@ -1,12 +1,14 @@
 #pragma once
+#include <atomic>
+#include <mutex>
 #include "core/config/con_var.h"
 #include "core/game_data/game_data.h"
 #include "core/settings_backup.h"
 
 class GameStateManager {
-	bool isGameFrozen = false;
-	bool areEntitiesFrozen = false;
-	bool isPlayerFrozen = false;
+	std::atomic<bool> isGameFrozen{false};
+	std::atomic<bool> areEntitiesFrozen{false};
+	std::atomic<bool> isPlayerFrozen{false};
 
 	ConVar<bool> isZeroSpeedFreeze{ "hidden", "freeze_by_setting_zero_speed", false };
 
@@ -24,35 +26,17 @@ public:
 private:
 	void FreezeEntity(GameData::ChrIns* entity, bool enabled);
 
-	struct Option {
-        constexpr explicit Option(OptionType type) : type(type) {}
-
-		const OptionType type;
-		bool isDisabled = false;
-		uint8_t savedValue = 1;
-		std::optional<uint8_t> valueToRestore = std::nullopt;
-
-		void Disable(uint8_t* gameOption, bool enabled);
-		void Restore(uint8_t* gameOption);
-	};
-
-	Option hud { OptionType::HUD };
-	Option aa  { OptionType::AA };
-	Option mb  { OptionType::MotionBlur };
-
-	Option* GetOption(OptionType type) {
-		switch (type) {
-			case OptionType::HUD:        return &hud;
-			case OptionType::AA:         return &aa;
-			case OptionType::MotionBlur: return &mb;
-		}
-		return nullptr;
-	}
-
-	bool wereRestored = false;
+    std::mutex optionsMutex;
+    SettingsBackup backup;
+    void UpdateOptionsLocked();
 
 public:
-	void SetOptionValueToRestore(OptionType type, std::optional<uint8_t> value);
-	void DisableOption(OptionType type, bool enabled);
-	bool RestoreOptions();
+    void InitializeOptions(const std::filesystem::path& directory) { backup.Initialize(directory); }
+    void PumpOptionRetry() { backup.Pump(); }
+    void FinishOptionRetry() {
+        std::lock_guard lock(optionsMutex);
+        backup.Shutdown();
+    }
+    void ConfigureOptions(bool hideHud, bool disableAA, bool disableBlur);
+    void UpdateOptions();
 };

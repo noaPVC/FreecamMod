@@ -41,7 +41,11 @@ class FreeCamera {
 public:
     FreeCamera() {}
 
-    bool Initialize();
+    void Initialize(const std::filesystem::path& directory) {
+        gameStateManager.InitializeOptions(directory);
+    }
+    void PumpOptionRetry() { gameStateManager.PumpOptionRetry(); }
+    void FinishOptionRetry() { gameStateManager.FinishOptionRetry(); }
 
     void OnConfigReload();
     void Update(GameData::GameRend* gameRend, float deltaTime);
@@ -131,7 +135,6 @@ private:
 
     void ApplyFreezeState(bool enabled);
     void ApplyGameOptions(bool enabled);
-    void RestorePendingOptions();
     void ResetCameraState(GameData::Camera* freeCamera, GameData::Camera* playerCamera);
 
     void CopyPositionAndFov(GameData::Camera* toCamera, GameData::Camera* fromCamera);

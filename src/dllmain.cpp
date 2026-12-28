@@ -22,7 +22,7 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved) {
         CreateThread(0, 0, MainThread, module, 0, NULL);
     }
     else if (reason == DLL_PROCESS_DETACH) {
-        if (Freecam::instance) Freecam::instance->Dispose();
+        if (Freecam::instance) Freecam::instance->Dispose(true);
     }
     return TRUE;
 }

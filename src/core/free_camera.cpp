@@ -11,19 +11,6 @@
 #include "utils/debug.h"
 #include "utils/math.h"
 
-bool FreeCamera::Initialize() {
-    auto wasFreecamEnabled = SettingsBackup::RestoreOptionValue(OptionType::Freecam);
-    if (wasFreecamEnabled.has_value()) {
-        if (wasFreecamEnabled.value() == 1) {
-            gameStateManager.SetOptionValueToRestore(OptionType::HUD, SettingsBackup::RestoreOptionValue(OptionType::HUD));
-            gameStateManager.SetOptionValueToRestore(OptionType::AA, SettingsBackup::RestoreOptionValue(OptionType::AA));
-            gameStateManager.SetOptionValueToRestore(OptionType::MotionBlur, SettingsBackup::RestoreOptionValue(OptionType::MotionBlur));
-        }
-    }
-
-    return true;
-}
-
 void FreeCamera::OnConfigReload() {
     if (!isEnabled) return;
     
@@ -38,7 +25,7 @@ void FreeCamera::OnConfigReload() {
 void FreeCamera::Update(GameData::GameRend* gameRend, float deltaTime) {
     m_gameRend = gameRend;
 
-    RestorePendingOptions();
+    gameStateManager.UpdateOptions();
 
     GameData::Camera* freeCamera = gameRend->csDebugCam;
     GameData::Camera* playerCamera = gameRend->csPersCam1;
@@ -96,7 +83,6 @@ void FreeCamera::EnableCamera(GameData::GameRend* rend) {
 
     frameStepper.Reset();
 
-    SettingsBackup::SaveOptionValue(OptionType::Freecam, true);
     ApplyGameOptions(true);
     ApplyFreezeState(true);
 
@@ -110,7 +96,6 @@ void FreeCamera::DisableCamera(GameData::GameRend* rend) {
     if (pathRecorder.IsRecording()) pathRecorder.EndRecord();
     if (pathRecorder.IsPlaying()) pathRecorder.EndPlay();
 
-    SettingsBackup::SaveOptionValue(OptionType::Freecam, false);
     ApplyGameOptions(false);
     ApplyFreezeState(false);
 
@@ -232,17 +217,9 @@ void FreeCamera::ApplyFreezeState(bool enabled) {
 }
 
 void FreeCamera::ApplyGameOptions(bool enabled) {
-    gameStateManager.DisableOption(OptionType::HUD, enabled && hideHud);
-    gameStateManager.DisableOption(OptionType::AA, enabled && disableAntiAliasing);
-    gameStateManager.DisableOption(OptionType::MotionBlur, enabled && disableMotionBlur);
+    gameStateManager.ConfigureOptions(enabled && hideHud, enabled && disableAntiAliasing, enabled && disableMotionBlur);
     gameStateManager.RemoveVignette(enabled && removeVignette);
     gameStateManager.RemoveChromaticAberration(enabled && removeChromaticAberration);
-}
-
-void FreeCamera::RestorePendingOptions() {
-    if (gameStateManager.RestoreOptions()) {
-        SettingsBackup::SaveOptionValue(OptionType::Freecam, isEnabled);
-    }
 }
 
 void FreeCamera::ResetCameraState(GameData::Camera* freeCamera, GameData::Camera* playerCamera) {

@@ -18,7 +18,7 @@ public:
 
     bool Initialize();
     void Run();
-    void Dispose();
+    void Dispose(bool processDetach = false);
 
     void OnConfigReload();
 

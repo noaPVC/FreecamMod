@@ -30,6 +30,7 @@ bool Freecam::Initialize() {
     if (!ModUtils::muWindow) return false;
 
     if (!GameDataManager::Init()) return false;
+    freeCamera.Initialize(cfg.GetConfigDirPath());
     if (!input.HookWndProc(ModUtils::muWindow)) return false;
 
     if (!hookManager.Initialize()) return false;
@@ -50,10 +51,6 @@ bool Freecam::Initialize() {
     Overlay::SetRenderCallback([this]() { gui.Render(); });
     Overlay::InitializeOverlay();
 
-    SettingsBackup::SetFolderPath(cfg.GetConfigDirPath());
-
-    freeCamera.Initialize();
-
     cfg.AddReloadCallback([this]() { freeCamera.OnConfigReload(); });
     cfg.AddReloadCallback([this]() { this->OnConfigReload(); });
 
@@ -65,6 +62,7 @@ void Freecam::Run() {
 
     while (isRunning) {
         if (actionMgr.IsPressed(ActionType::ExitMod)) break;
+        freeCamera.PumpOptionRetry();
         Logger::Drain();
         Sleep(10);
     }
@@ -234,7 +232,7 @@ void __fastcall Freecam::hkUpdateCameraMatrix(GameData::GameRend* gameRend, void
     if (instance && gameRend) instance->Update(gameRend);
 }
 
-void Freecam::Dispose() {
+void Freecam::Dispose(bool processDetach) {
     LOG_INFO("Disposing Freecam...");
     isRunning = false;
 
@@ -245,6 +243,7 @@ void Freecam::Dispose() {
 	speedhack.Disable();
     hookManager.Shutdown();
     input.UnhookWndProc(ModUtils::muWindow);
+    if (!processDetach) freeCamera.FinishOptionRetry();
     Logger::Shutdown();
 
     instance = nullptr;
