@@ -64,6 +64,26 @@ The existing `[smooth_camera_settings]` switches control movement, rotation and 
 
 The menu scales its initial dimensions with DPI, bounds the floating window to the viewport and scrolls the tab strip. Check **Log** for `ui.layout` with `Menu/Navigation`, `Features/Shake+Damping` and `Keybinds/Controller`. Expand both shake groups and verify labels, combos and hints at 100%, 150% and 200%. The offline suite checks clip bounds, controller transitions, legacy defaults, persisted swaps, 3,601 common shake times at 30/60/120 fps, locked replay, clean capture, damping and player discontinuities. Actual input hardware, appearance and feel need an offline game session.
 
+### Optional ReShade camera link
+
+The default `FREECAM_IGCS=OFF` excludes the bridge and its exports. To build the separate optional variant offline, use the same generator and tools.
+
+```powershell
+cmake -S . -B build/director-igcs -G "Visual Studio 18 2026" -A x64 -DDLL_OUTPUT_DIR:PATH= -DFREECAM_IGCS=ON -DFREECAM_BUILD_TESTS=OFF
+cmake --build build/director-igcs --config Release --parallel 1 -- /nr:false
+cmake -S . -B build/director-igcs-tests -G "Visual Studio 18 2026" -A x64 -DDLL_OUTPUT_DIR:PATH= -DFREECAM_IGCS=ON -DFREECAM_BUILD_TESTS=ON
+cmake --build build/director-igcs-tests --config Release --parallel 1 --target FreecamFlightTests FreecamPlaybackTests FreecamCaptureTests FreecamMotionTests FreecamConnectorTests -- /nr:false
+ctest --test-dir build/director-igcs-tests -C Release --output-on-failure
+dumpbin /exports build/director-igcs/Release/Freecam.dll
+dumpbin /exports build/director/Release/Freecam.dll
+```
+
+Only the optional DLL exports `IGCS_StartScreenshotSession`, `IGCS_EndScreenshotSession`, `IGCS_MoveCameraPanorama` and `IGCS_MoveCameraMultishot`. The add-on in the test build's `connector-fixture` is a test double. **Never install or ship it.** The offline test loads that isolated double into its test executable. No game DLL or installed add-on is involved.
+
+**Features → ReShade camera link** uses an explicit Connect button and feed pause/resume. Use only one camera tool, with Otis absent. The bridge looks for an already active `IgcsConnector.addon64` with the 2.7 camera ABI. **Connect can pin this DLL in memory until game exit**, including when the final handshake fails. The connector keeps its callback pointers. Pausing or explicitly stopping the mod clears the feed but cannot remove the pin. Restart the game before replacing a connected build.
+
+The feed publishes an 84-byte camera frame with FOV in degrees and orientation angles in radians. A screenshot session requires a recent valid locked camera, no recording, replay, timeline or slot playback, and both shake switches off. Panorama and multishot changes affect the displayed frame after the clean pose is saved. End, unlock or disable cancels the offset. Verify a fresh base pose before the next capture. `connector.connect`, `connector.state`, `connector.start`, `connector.end` and `connector.close` track rejection, movement and sample counts, skipped frames and timing. A start result of 0 accepts the session, 1 indicates missing or stale data, 2 busy, 3 already active and 4 unavailable, invalid type or unlocked. Check the header, warning and feed control at enlarged DPI. Mock checks cover missing and occupied add-ons, buffer size, invalid movement, projection, panorama, multishot and teardown. Live ReShade compatibility, image alignment and restoration still need manual verification. Effect snapshots and shader interpolation are separate work.
+
 ### Roll and startup orientation
 
 The camera basis is authoritative on entry and full reset. Positive roll raises the camera's right vector at level pitch. Info, held movement, timeline and the optional connector use the same conversion. The pitch calculation uses the forward vector's horizontal length. At a pole the right vector supplies the combined heading with zero roll. A leveled view past vertical keeps its zero-roll representation. The first idle frames preserve the imported basis, even beyond the manual pitch limit. The limit applies again on manual rotation.

@@ -3,6 +3,7 @@ project(Freecam LANGUAGES CXX ASM_MASM)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+option(FREECAM_IGCS "Optional IGCS Connector camera feed and screenshot callbacks" OFF)
 
 file(GLOB_RECURSE SRC CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
@@ -10,6 +11,9 @@ file(GLOB_RECURSE SRC CONFIGURE_DEPENDS
 )
 
 add_subdirectory(extern)
+if(NOT FREECAM_IGCS)
+    list(FILTER SRC EXCLUDE REGEX "/gui/connector/")
+endif()
 
 add_library(${PROJECT_NAME} SHARED
     ${SRC}
@@ -17,6 +21,9 @@ add_library(${PROJECT_NAME} SHARED
  )
 
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(FREECAM_IGCS)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE FREECAM_IGCS)
+endif()
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
     extern::all
@@ -58,6 +65,9 @@ if(FREECAM_BUILD_TESTS)
     add_dependencies(FreecamOverlayTests GenerateBuildInfoHeader)
     target_include_directories(FreecamOverlayTests PRIVATE src ${CMAKE_BINARY_DIR}/generated)
     target_link_libraries(FreecamOverlayTests PRIVATE extern::all d3d12 dxgi d3dcompiler Shell32 Version)
+    if(FREECAM_IGCS)
+        target_compile_definitions(FreecamOverlayTests PRIVATE FREECAM_IGCS)
+    endif()
     set_target_properties(FreecamOverlayTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/overlay-fixture")
     add_test(NAME overlay-startup COMMAND FreecamOverlayTests "${CMAKE_SOURCE_DIR}/config/config.ini")
     set_tests_properties(overlay-startup PROPERTIES TIMEOUT 45)
@@ -112,6 +122,22 @@ if(FREECAM_BUILD_TESTS)
     add_dependencies(FreecamFlightTests GenerateBuildInfoHeader)
     target_include_directories(FreecamFlightTests PRIVATE src ${CMAKE_BINARY_DIR}/generated)
     target_link_libraries(FreecamFlightTests PRIVATE imgui mINI ModUtils Version d3d12 dxgi)
+    if(FREECAM_IGCS)
+        target_compile_definitions(FreecamFlightTests PRIVATE FREECAM_IGCS)
+        add_test(NAME connector-camera COMMAND FreecamFlightTests director-connector "${CMAKE_SOURCE_DIR}/config/config.ini")
+        # Isolate the offline add-on double from both the library and the release package.
+        add_library(ConnectorDouble SHARED tests/mock_connector.cpp)
+        set_target_properties(ConnectorDouble PROPERTIES OUTPUT_NAME "IgcsConnector" SUFFIX ".addon64"
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/connector-fixture"
+            ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/connector-fixture")
+        add_executable(FreecamConnectorTests tests/connector_test.cpp src/gui/connector/connector_exports.cpp
+            src/utils/debug.cpp src/utils/types.cpp)
+        target_compile_definitions(FreecamConnectorTests PRIVATE FREECAM_IGCS)
+        target_include_directories(FreecamConnectorTests PRIVATE src)
+        target_link_libraries(FreecamConnectorTests PRIVATE imgui)
+        add_dependencies(FreecamConnectorTests ConnectorDouble)
+        add_test(NAME connector-api COMMAND FreecamConnectorTests "$<TARGET_FILE:ConnectorDouble>")
+    endif()
     # Config resolves its INI relative to the executable. Keep fixtures away from the DLL.
     set_target_properties(FreecamFlightTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/fixtures")
     foreach(case IN ITEMS movement-lock mixed-rotation locked-playback flight-trace trace-export keybindings log-stress

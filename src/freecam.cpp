@@ -11,6 +11,9 @@
 #include "core/game_data_manager.h"
 #include "gui/overlay.h"
 #include "gui/capture/capture_panel.h"
+#ifdef FREECAM_IGCS
+#include "gui/connector/connector_link.h"
+#endif
 #include "hook/code_cave.h"
 #include "hook/dx12hook.h"
 #include "utils/time.h"
@@ -285,6 +288,9 @@ void Freecam::Dispose(bool processDetach) {
 
     if (!processDetach) CaptureSize::control.Shutdown();
     Overlay::UninitializeOverlay(processDetach);
+#ifdef FREECAM_IGCS
+    if (!processDetach) CameraLink::link.Shutdown();
+#endif
     DX12Hook::Uninitialize();
 
     freeCamera.DisableCamera();

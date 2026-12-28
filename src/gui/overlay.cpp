@@ -2,6 +2,9 @@
 #include "gui/capture/buffers.h"
 #include "gui/capture/scene_probe.h"
 #include "gui/capture/capture_panel.h"
+#ifdef FREECAM_IGCS
+#include "gui/connector/connector_link.h"
+#endif
 
 #include "core/input/input.h"
 #include "utils/debug.h"
@@ -310,6 +313,9 @@ namespace Overlay {
         if (!g_is_initialized) return;
         CaptureSize::control.Present(swapChain);
         Flight::LinkState link{};
+#ifdef FREECAM_IGCS
+        link = CameraLink::link.Present();
+#endif
         if (!Render(link)) {
             LOG_ERROR("overlay.frame outcome=skipped stage=render");
             g_retirePending = true;

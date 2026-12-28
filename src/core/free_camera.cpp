@@ -10,6 +10,9 @@
 #include "core/game_data_manager.h"
 #include "utils/debug.h"
 #include "utils/math.h"
+#ifdef FREECAM_IGCS
+#include "gui/connector/connector_link.h"
+#endif
 
 void FreeCamera::OnConfigReload(const char* source) {
     ReloadFreeze(source);
@@ -52,6 +55,9 @@ void FreeCamera::Update(GameData::GameRend* gameRend, float deltaTime,
     GameData::Camera* freeCamera = gameRend->csDebugCam;
     GameData::Camera* playerCamera = gameRend->csPersCam1;
     if (!gameRend->IsFreecamEnabled()) {
+#ifdef FREECAM_IGCS
+        if (CameraLink::session.Enabled()) CameraLink::session.Camera(nullptr, false, false);
+#endif
         if (isEnabled) {
             LOG_INFO("Freecam wasn't disabled properly, disabling now...");
             DisableCamera(gameRend);
@@ -76,6 +82,9 @@ void FreeCamera::Update(GameData::GameRend* gameRend, float deltaTime,
         }
     };
     if (!freeCamera || !playerCamera) {
+#ifdef FREECAM_IGCS
+        if (CameraLink::session.Enabled()) CameraLink::session.Camera(nullptr, false, false);
+#endif
         sample(nullptr);
         return;
     }
@@ -118,6 +127,13 @@ void FreeCamera::Update(GameData::GameRend* gameRend, float deltaTime,
     wasLocked = locked;
 
     FinishShot(gameRend, deltaTime, timelinePlaying, replay || interpolating);
+#ifdef FREECAM_IGCS
+    if (CameraLink::session.Enabled()) {
+        const bool busy = timelinePlaying || replay || interpolating || pathRecorder.IsRecording() ||
+                          manualShake.enabled || timelineShake.enabled;
+        CameraLink::session.Camera(isEnabled ? freeCamera : nullptr, locked, busy);
+    }
+#endif
     sample(freeCamera);
 }
 
@@ -186,6 +202,12 @@ void FreeCamera::EnableCamera(GameData::GameRend* rend) {
 }
 
 void FreeCamera::DisableCamera(GameData::GameRend* rend) {
+#ifdef FREECAM_IGCS
+    if (CameraLink::session.Enabled()) {
+        CameraLink::session.Camera(nullptr, false, false);
+        LoadCameraState(rend);
+    }
+#endif
     if (displayedShake) LoadCameraState(rend);
     ChangeMotion(0, "disable");
     clearRequested = false;

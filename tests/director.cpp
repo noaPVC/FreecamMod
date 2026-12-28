@@ -1,6 +1,9 @@
 #include "gui/director_controls.h"
 #include "core/timeline/timeline.h"
 #include "imgui_internal.h"
+#ifdef FREECAM_IGCS
+#include "gui/connector/connector_link.h"
+#endif
 #include <fstream>
 #include <stdexcept>
 
@@ -313,6 +316,65 @@ void PadTest(const fs::path& shipped) {
     Log(dir,{"gamepad.connection","gamepad.edit source=menu outcome=saved action=reset_camera changed=2",
         "gamepad.binding", "outcome=disabled", "reason=invalid_or_conflict"});
 }
+#ifdef FREECAM_IGCS
+void Connector(const fs::path& dir) {
+    Rig rig;
+    auto& session=CameraLink::session;
+    auto& camera=rig.camera;
+    CHECK(!session.Enabled());
+    session.Enable(true);
+    rig.Tick();
+    CHECK(session.Start(0)==4);
+    camera.SetMovementLocked(true);
+    rig.Tick();
+    camera.manualShake.enabled.SetValue(true);
+    rig.Tick();
+    CHECK(session.Start(1)==2);
+    camera.manualShake.enabled.SetValue(false);
+    camera.timelineShake.enabled.SetValue(true);
+    rig.Tick();
+    CHECK(session.Start(1)==2);
+    camera.timelineShake.enabled.SetValue(false);
+    camera.GetPathRecorder().StartRecord();
+    rig.Tick();
+    CHECK(session.Start(1)==2);
+    camera.GetPathRecorder().EndRecord();
+    auto& timeline=rig.timeline;
+    timeline.GetFovTrack().AddKeyframe({1,.25f});
+    CHECK(timeline.Play());
+    rig.Tick(.25f);
+    CHECK(!timeline.IsPlaying() && session.Start(1)==2);
+    rig.Tick();
+    auto& trace=camera.GetFlightTrace();
+    CHECK(trace.Start());
+    const auto clean=rig.pose;
+    CHECK(session.Start(1)==0);
+    session.Multi(1,2,90,true);
+    for (int i=0;i<5;++i) {
+        rig.Tick();
+        CHECK(rig.pose.matrix.c3.xyz()==float3(1,2,0));
+        CHECK(trace.GetSnapshot().last.camera==float3(1,2,0));
+        CHECK(camera.GetCameraState()->matrix==clean.matrix && camera.GetCameraState()->fov==clean.fov);
+    }
+    session.End();
+    rig.Tick();
+    CHECK(clean.matrix==rig.pose.matrix && rig.pose.fov==clean.fov);
+    CHECK(session.Start(0)==0);
+    session.Panorama(1);
+    rig.Tick();
+    CHECK(rig.pose.matrix!=clean.matrix);
+    camera.GetPathRecorder().StartRecord();
+    rig.Tick();
+    CHECK(rig.pose.matrix==clean.matrix);
+    camera.GetPathRecorder().EndRecord();
+    rig.Tick();
+    CHECK(session.Start(0)==0);
+    camera.DisableCamera();
+    CHECK(!session.Get().enabled && session.Start(1)==1);
+    session.Enable(false);
+    Log(dir,{"connector.end reason=addon", "connector.end reason=playback", "connector.end reason=camera_unavailable"});
+}
+#endif
 void Panel(const fs::path& dir) {
     Config cfg;
     Input input;
@@ -352,5 +414,8 @@ void DirectorTest(std::string_view test, const std::filesystem::path& dir, const
     else if (test=="director-damping") Damping(dir);
     else if (test=="director-pad") PadTest(config);
     else if (test=="director-ui") Panel(dir);
+#ifdef FREECAM_IGCS
+    else if (test=="director-connector") Connector(dir);
+#endif
     else throw std::runtime_error("Unregistered director test");
 }

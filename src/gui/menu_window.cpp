@@ -15,6 +15,9 @@
 #include "gui/visibility_controls.h"
 #include "gui/capture/capture_panel.h"
 #include "gui/director_controls.h"
+#ifdef FREECAM_IGCS
+#include "gui/connector/connector_link.h"
+#endif
 #include "hook/hook_manager.h"
 
 namespace Layout {
@@ -495,6 +498,9 @@ void MenuWindow::FeaturesTab::Render() {
         ImGui::PopTextWrapPos();
         ImHelpers::MotionPanel(freeCamera);
         CaptureSize::control.Draw();
+#ifdef FREECAM_IGCS
+        CameraLink::link.Draw();
+#endif
         RenderSpeedhack();
         RenderCycleWeatherTime();
         RenderFrameStepper();

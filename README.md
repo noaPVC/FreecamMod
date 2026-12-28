@@ -27,6 +27,7 @@ Works with Seamless Co-op, ER Reforged. Tested on EldenModLoader, modengine2, me
 - **Features → Shake & smoothing** has separate manual and timeline shake switches, both off by default. Set local travel in centimetres, angle in degrees, frequency and seed. **L** holds a clean manual shot. Timeline shake still runs while locked. Recordings, slots and source keys stay clean. Increase damping for a quicker stop or choose **Clear inertia**.
 - **Sequencer → Follow player position** adds the player's displacement to the position track on each Play. Rotation stays independent. Missing player data or a jump over 32 m stops playback. This session option never moves the player or changes map loading.
 - **Keybinds → Controller** remaps the ten digital actions. Selecting an occupied button swaps actions. Choose **NONE** to unbind. Stick and trigger swaps and deadzone are available here. Release held buttons and center the controls after changes or reconnect.
+- **Optional IGCS build only** — **Features → ReShade camera link** connects to an already active IGCS Connector 2.7. Use one camera tool. **Connecting can keep the DLL mapped until game exit, even if the handshake fails.** Lock manual movement, stop playback and recording, and disable both shake switches for panoramas or multishot. This bridge has offline mock coverage only. See [development notes](DEVELOPMENT.md) for limitations.
 
 ## Sequencer
 
