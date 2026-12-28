@@ -1,0 +1,167 @@
+#include "freecam.h"
+#include "hook/dx12hook.h"
+#include "gui/overlay.h"
+#include "build_info.h"
+#include "imgui_internal.h"
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+#define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (false)
+
+struct TestWindow {
+    HWND hwnd = CreateWindowExW(0, L"STATIC", L"Freecam test", WS_POPUP,
+        0, 0, 1280, 720, nullptr, nullptr, nullptr, nullptr);
+    ~TestWindow() { if (hwnd) DestroyWindow(hwnd); }
+};
+
+struct Menu {
+    FreeCamera camera;
+    Config cfg;
+    Input input;
+    ActionManager actions{input};
+    HookManager hooks;
+    Speedhack speed;
+    Timeline timeline{camera};
+    ModContext context{camera, cfg, input, actions, hooks, speed, timeline};
+    GUI gui{context};
+};
+
+void Run(const char* config) {
+    namespace fs = std::filesystem;
+    TestWindow game, other;
+    CHECK(game.hwnd && other.hwnd);
+    ModUtils::muWindow = game.hwnd; // Only the test translation unit can see this copy.
+    auto menu = std::make_unique<Menu>();
+    CHECK(menu->cfg.Initialize(GetModuleHandleW(nullptr), menu->actions));
+    fs::copy_file(config, menu->cfg.GetConfigDirPath() / "config.ini", fs::copy_options::overwrite_existing);
+    menu->cfg.Reload();
+    menu->input.SetWindowFocused(true);
+    int initialized = 0, frames = 0;
+    Overlay::SetImGuiInitCallback([&] {
+        ++initialized;
+        menu->gui.Initialize();
+        ImGui::GetIO().IniFilename = nullptr;
+    });
+    Overlay::SetRenderCallback([&] {
+        ++frames;
+        menu->gui.Render();
+    });
+    Overlay::InitializeOverlay(menu->camera.GetFlightTrace());
+
+    ComPtr<IDXGIFactory4> factory;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<ID3D12Device> device;
+    CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
+    CHECK(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))));
+    CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))));
+    auto makeQueue = [&](D3D12_COMMAND_LIST_TYPE type) {
+        D3D12_COMMAND_QUEUE_DESC desc{};
+        desc.Type = type;
+        ComPtr<ID3D12CommandQueue> queue;
+        CHECK(SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))));
+        return queue;
+    };
+    auto direct = makeQueue(D3D12_COMMAND_LIST_TYPE_DIRECT);
+    auto copy = makeQueue(D3D12_COMMAND_LIST_TYPE_COPY);
+    auto makeChain = [&](HWND hwnd) {
+        DXGI_SWAP_CHAIN_DESC1 d{};
+        d.Width = 1280;
+        d.Height = 720;
+        d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        d.SampleDesc.Count = 1;
+        d.BufferCount = 2;
+        d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        ComPtr<IDXGISwapChain1> chain;
+        CHECK(SUCCEEDED(factory->CreateSwapChainForHwnd(direct.Get(), hwnd, &d, nullptr, nullptr, &chain)));
+        return chain;
+    };
+    auto valid = makeChain(game.hwnd), unrelated = makeChain(other.hwnd);
+    using namespace DX12Hook;
+    CHECK(!BindWindow(nullptr));
+    CHECK(BindWindow(ModUtils::muWindow));
+    auto draw = [&] { ObservePresent(valid.Get(), 0, 0); };
+    ObservePresent(valid.Get(), 0, DXGI_PRESENT_TEST);
+    for (unsigned i = 0; i < 500; ++i) ObservePresent(unrelated.Get(), 0, 0);
+    ObserveQueue(direct.Get());
+    CHECK(!g_swap_chain && !g_command_queue.load());
+    draw();
+    CHECK(g_swap_chain && !Overlay::IsInitialized());
+    for (unsigned i = 0; i < 500; ++i) ObserveQueue(copy.Get());
+    CHECK(!g_command_queue.load());
+    ObserveQueue(direct.Get());
+    CHECK(g_command_queue.load() == direct.Get());
+    ObservePresent(unrelated.Get(), 0, 0);
+    CHECK(frames == 0);
+    draw();
+    CHECK(Overlay::IsInitialized() && initialized == 1 && frames == 1);
+    auto visible = [] {
+        auto* window = ImGui::FindWindowByName(("Freecam " + std::string(MOD_VERSION)).c_str());
+        return window && window->Active && !window->Hidden && window->DrawList->VtxBuffer.Size > 0;
+    };
+    draw();
+    CHECK(visible());
+    auto tap = [&] {
+        menu->input.UpdateKey(VK_END, true);
+        menu->input.UpdateKey(VK_END, true, true);
+        menu->input.UpdateKey(VK_END, false);
+    };
+    tap();
+    menu->input.Reset();
+    draw();
+    CHECK(!visible());
+    tap();
+    draw();
+    CHECK(visible());
+    tap();
+    tap();
+    draw();
+    CHECK(visible());
+    tap();
+    menu->input.SetWindowFocused(false);
+    menu->input.SetWindowFocused(true);
+    draw();
+    CHECK(visible());
+
+    g_beforeResizeBuffersCallback(valid.Get(), 3, 960, 540, DXGI_FORMAT_UNKNOWN, 0);
+    CHECK(!Overlay::IsInitialized());
+    auto hr = valid->ResizeBuffers(3, 960, 540, DXGI_FORMAT_UNKNOWN, 0);
+    g_afterResizeBuffersCallback(valid.Get(), hr);
+    CHECK(SUCCEEDED(hr));
+    draw();
+    CHECK(Overlay::IsInitialized() && initialized == 1 && visible());
+    Overlay::UninitializeOverlay();
+    Uninitialize();
+    CHECK(!g_swap_chain && !g_command_queue.load() && !Overlay::IsInitialized());
+    Logger::Drain();
+    auto lines = Logger::GetLogLines();
+    auto occurrences = [&](const char* marker) {
+        return std::count_if(lines.begin(), lines.end(), [&](const auto& line) {
+            return line.find(marker) != std::string::npos;
+        });
+    };
+    for (auto event : {"stage=window outcome=bound", "reason=other_window", "reason=non_graphics_queue",
+                       "stage=present outcome=matched", "stage=queue outcome=matched", "ui.menu source=startup visible=1",
+                       "ui.menu source=shortcut visible=0 taps=1", "ui.menu source=shortcut visible=1 taps=1",
+                       "ui.menu source=shortcut visible=1 taps=2", "ui.menu source=focus outcome=discarded taps=1"})
+        if (occurrences(event) != 1) throw std::runtime_error(event);
+    CHECK(occurrences("overlay.frame source=dx12 outcome=submitted") == 2);
+    CHECK(occurrences("Menu/Navigation") > 0);
+    CHECK(occurrences("overlay.frame outcome=skipped") == 0);
+}
+}
+
+int main(int argc, char** argv) {
+    try {
+        CHECK(argc == 2);
+        Run(argv[1]);
+        Logger::Shutdown();
+        return 0;
+    } catch (const std::exception& e) {
+        Logger::Shutdown();
+        std::cerr << "overlay-startup failed at " << e.what() << '\n';
+        return 1;
+    }
+}

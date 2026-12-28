@@ -1,5 +1,5 @@
 # EldenRing Freecam Mod
-A [mod](https://www.nexusmods.com/eldenring/mods/9420) that detaches camera from the player in Elden Ring. Currently freezes player while in camera mode.  
+A [mod](https://www.nexusmods.com/eldenring/mods/9420) that detaches the camera from the player in Elden Ring. Freeze targets are configurable.
 Works with Seamless Co-op, ER Reforged. Tested on EldenModLoader, modengine2, me3.  
 
 ![Freecam preview](https://github.com/user-attachments/assets/9b9569fb-8401-4d98-a025-8c6dc6ec98fa)
@@ -10,7 +10,8 @@ Works with Seamless Co-op, ER Reforged. Tested on EldenModLoader, modengine2, me
 - Freeze game, player, and entities independently
 - Change weather/daytime 
 - Teleport to camera
-- Timeline window for keyframe-based camera animation
+- Named timelines, independent keyframe tracks, optional constant speed and easing
+- Blender camera export and reversible windowed capture sizes
 - Frame stepper
 - Save / load state + interpolation between states
 - Path recorder 
@@ -19,17 +20,60 @@ Works with Seamless Co-op, ER Reforged. Tested on EldenModLoader, modengine2, me
 - Automatic HUD disabling
 - Disable / enable player controls
 - Gamepad support
-- Configurable keybinds and settings via config file (Keyboard only)
+- Controller remapping in Keybinds and keyboard shortcuts in config.ini
+
+## Director controls
+
+- **Features → Shake & smoothing** has separate manual and timeline shake switches, both off by default. Set local travel in centimetres, angle in degrees, frequency and seed. **L** holds a clean manual shot. Timeline shake still runs while locked. Recordings, slots and source keys stay clean. Increase damping for a quicker stop or choose **Clear inertia**.
+- **Sequencer → Follow player position** adds the player's displacement to the position track on each Play. Rotation stays independent. Missing player data or a jump over 32 m stops playback. This session option never moves the player or changes map loading.
+- **Keybinds → Controller** remaps the ten digital actions. Selecting an occupied button swaps actions. Choose **NONE** to unbind. Stick and trigger swaps and deadzone are available here. Release held buttons and center the controls after changes or reconnect.
+
+## Sequencer
+
+Open **Sequencer → Show timeline**, enable freecam and press **+** to capture the current position, rotation and lens. The smaller **+** buttons key individual channels. Drag the playhead on the ruler, then move the camera and add another key. **Play** starts from the playhead. **Pause** before editing. **L** holds manual movement while the timeline plays.
+
+Use **Save As** for a new name, **Save** for the current file, or **New** for a blank timeline. Choose an entry and **Load** to switch. **Refresh** discovers external files in `Freecam/Sequences`. An asterisk marks unsaved work. Save before unloading the mod.
+
+**Constant speed** evens out position travel between holds. **Easing** changes timing across each track independently. Linear easing with constant speed off preserves the key times. Each track has its own Linear or Catmull-Rom setting.
+
+In Blender, install [freecam_sequence.py](tools/blender/freecam_sequence.py) as an add-on. Use **File → Export → Freecam Camera (.fcseq)** and choose a new name in `Sequences`. **World** uses Blender world coordinates. **First camera frame** anchors the opening pose at the entered Freecam XYZ in metres. The exporter maps Blender XYZ to game XZY, supports perspective cameras without lens shift, and offers vertical (default) or horizontal FOV. Verify framing against landmarks before recording.
+
+Under **Features → Capture resolution**, use an ordinary, unmaximized window. Try a preset and choose **Keep size** within 15 seconds or allow automatic restoration. Use **Restore window** before switching display modes or exiting. Matching client and DXGI buffer dimensions alone cannot establish the game's internal render resolution.
 
 ## Controls
 You can find and change all keybinds in `config.ini`.  
 Full list of all possible keys can be found in [documentation](https://github.com/Logersnamed/FreecamMod/wiki).
 - **F1** – Toggle free camera  
+- **L** – Lock or unlock manual camera movement. Playback and editing remain available.
+- **Q / E** – Tilt. **Ctrl + R** levels roll in place, even while locked or recording. Release held tilt controls before tilting again. Wait for active playback or slot interpolation to finish.
+- **R** or **gamepad Y** – Full camera reset.
+- **P** – Toggle the selected freeze request. Check **Features** for the target, movement lock and Timeline input status.
+- **Ctrl + P** – Cycle game → player → enemies & NPCs. A paused shot switches immediately. While running, press **P** to pause the new target. The selection lasts for this freecam session.
+- **End** – Show or hide the menu. Under **Features → Flight trace**, start a capture, stop it and export a local CSV.
+- **F6** – During a trace, alternate the selected pair of markers with the menu hidden. The default pair is scenery missing / returned. Rebind `mark_visibility` in `[keybinds]` if F6 is already in use.
 - **W / A / S / D** – Move camera  
 - **Shift / Space** – Move up / down  
 - **Mouse Scroll** – Adjust camera speed  
 - **Ctrl + Mouse Scroll (or + / -)** – Adjust FOV
 - **Left Mouse Button** - Sprint
+
+The brief top-left message shows what **P** controls, even with the menu hidden. For clean takes set `notify_freeze = false` under `[gui]`. If Timeline has input, hold right mouse over the game area or hide the menu. See [development notes](DEVELOPMENT.md) for rebindings, diagnostics and manual checks.
+
+### Testing a shot
+
+Open **Features → Flight trace** with freecam active. Choose a **Marker type**, optionally check **Measure center**, then **Start trace**. The optional measurement summarizes a 64 × 64 square at the center of the game buffer up to ten times per second. It saves numbers only. Keep the affected area centered and record a short clip separately if possible. Hide the menu with **End**.
+
+| Test | First F6 | Next F6 |
+|---|---|---|
+| Scenery | Ground or buildings disappear | They return |
+| Detail | Detail drops | Detail returns |
+| Occlusion | Landmark obscured | Landmark revealed |
+| Lighting | First light or shadow state | Second state |
+| Effects | First effect state | Second state |
+
+Use **L** to hold a view and **Hold reference** to keep comparing against a mark. For lighting and effects, mark A and B during the same timeline playback to see the proposed blend timing in the CSV. These measurements leave scenery loading, lighting and ReShade effects unchanged.
+
+Stop and **Export CSV** before starting another trace. Keep the saved `Freecam/flight-####.csv`, `Freecam/log.txt` and matching clip together. The [test guide](DEVELOPMENT.md#scene-diagnostics) explains what each signal can establish.
 
 ## Installation
 1. Disable Easy Anti-Cheat using a tool such as [Anti-Cheat Toggler](https://www.nexusmods.com/eldenring/mods/90).

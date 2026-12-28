@@ -1,5 +1,29 @@
 # Freecam development
 
+## Menu startup and recovery
+
+Input and DX12 share the exact HWND captured during startup. ModUtils uses translation-unit-local
+window storage. Never read a second copy in the renderer. Only a real Present for the input window
+and a direct queue on its D3D12 device qualify. The first matching queue is retained until shutdown.
+The selection does not follow a replacement window or a destroyed/recreated swap chain.
+
+Look for `ui.start` with `window` bound, then `present` and `queue` matched (elapsed ms).
+Each rejected category is recorded once. A single warning after five seconds identifies the missing
+stage and discovery continues. Check `overlay.buffers` for the actual size and `overlay.frame`
+for the first submitted draw after each initialization. Submission alone cannot prove on-screen visibility.
+Check the logger drop counters if any stage is missing. Initialization has a ten-attempt limit per resize.
+
+`ui.menu` reports startup visibility, shortcut taps, disabled keyboard, lost focus and final panel close.
+The configured menu shortcut (default End) works while F1 is off. Completed taps count across frames,
+two taps cancel, holding does not repeat, focus loss or rebinding discards pending taps. No raw keys are logged.
+The counter is a single unsigned integer, independent of the camera command queue.
+
+Run `ctest -C Release -R overlay-startup --output-on-failure` in a tests build. The hidden-window
+WARP test drives the production selection code, input, ImGui menu and DX12 backend without game hooks.
+In offline Mod Engine, check automatic opening, End to hide/reopen, cursor capture, and readability
+after resizing at laptop DPI. Verify the Menu/Navigation layout record. Real game presentation,
+physical keyboard mapping and competing overlays still require an in-game check.
+
 ## Local x64 build
 
 Use a Visual Studio Developer PowerShell with Git, CMake, CTest, the C++ desktop tools, MASM and a Windows SDK. Run from the repository root. The verified toolchain is Visual Studio 18 2026, MSVC 19.51, SDK 10.0.26100.0 and CMake 4.3.1. Use the matching generator from `cmake --help` for another installation.
@@ -7,34 +31,243 @@ Use a Visual Studio Developer PowerShell with Git, CMake, CTest, the C++ desktop
 ```powershell
 git submodule update --init --recursive
 git submodule status --recursive
-cmake -S . -B build/release -G "Visual Studio 18 2026" -A x64 -DDLL_OUTPUT_DIR:PATH=
-cmake --build build/release --config Release --parallel 1 -- /nr:false
-Get-FileHash build/release/Release/Freecam.dll -Algorithm SHA256
-Get-Content build/release/generated/build_info.h
+cmake -S . -B build/director -G "Visual Studio 18 2026" -A x64 -DDLL_OUTPUT_DIR:PATH= -DFREECAM_BUILD_TESTS=OFF
+cmake --build build/director --config Release --parallel 1 -- /nr:false
+Get-FileHash build/director/Release/Freecam.dll -Algorithm SHA256
+Get-Content build/director/generated/build_info.h
 ```
 
-An empty `DLL_OUTPUT_DIR` keeps the DLL in the build tree. CI packages the DLL alongside `Freecam/config.ini` from `config/config.ini`. CMake alone leaves the config in the source tree. The single worker avoids MSBuild worker startup issues in restricted environments.
+The empty output setting prevents deployment. Pair `build/director/Release/Freecam.dll` with `config/config.ini` as `Freecam/config.ini` beside the DLL. CMake leaves the config in the source tree. Use a separate manual test profile and preserve the original setup. Keep the two camera tools in separate sessions.
 
-The clean baseline was upstream v2.0.4 (`4dffeab`), with MinHook `05c06c5`, MinSpeedhack `f9cd3f6` and mINI `52b66e9`. Its x64 Release build passed in `build/baseline` without source or policy changes. MinHook and mINI emit CMake compatibility warnings. The generated version uses `git describe`, so a checkout without tags reports the short commit ID.
+The original v2.0.4 baseline (`4dffeab`) used MinHook `05c06c5`, MinSpeedhack `f9cd3f6` and mINI `52b66e9`. Preserve earlier builds including `build/studio` and `build/studio-tests`. A single worker avoids MSBuild worker startup issues in restricted environments. The MinHook and mINI CMake compatibility warnings are expected.
 
-## Offline playback tests
+## Offline tests
 
 ```powershell
-cmake -S . -B build/playback -G "Visual Studio 18 2026" -A x64 -DDLL_OUTPUT_DIR:PATH= -DFREECAM_BUILD_TESTS=ON
-cmake --build build/playback --config Release --parallel 1 --target FreecamPlaybackTests -- /nr:false
-ctest --test-dir build/playback -C Release --output-on-failure
+cmake -S . -B build/director-tests -G "Visual Studio 18 2026" -A x64 -DDLL_OUTPUT_DIR:PATH= -DFREECAM_BUILD_TESTS=ON
+cmake --build build/director-tests --config Release --parallel 1 --target FreecamFlightTests FreecamPlaybackTests FreecamCaptureTests FreecamMotionTests -- /nr:false
+ctest --test-dir build/director-tests -C Release --output-on-failure
+git diff --check
 ```
 
-Tests default to off. The executable compiles the production recorder, timeline and math with in-memory camera data. It runs without a game, hooks or mod DLL. Recorder checks replay each take twice, including empty, single-frame, stationary, delayed-change, trailing-hold and 3,600-frame mixed takes. Timeline checks cover linear position, rotation and FOV at the midpoint, exact end, overshoot and timeline limit.
+The test executables compile production code and use synthetic camera and settings structures. No game, mod DLL or hooks run. Inspect `build/director-tests/Testing/Temporary/LastTest.log`, `evidence/<case>-<process>/` and `fixtures/Release/Freecam/` under the test build. The last folder contains a generated keybinding fixture. Exclude all test output from packages.
 
-The original recorder returned the next change too early and used the exhaustion of compressed samples to determine duration. Playback now holds the latest sample through the recorded frame count. The timeline applies its final pose before stopping. The recorder still advances once per camera update and stores at most 100,000 distinct samples per channel. The tests omit live camera composition, input, game updates and rendering.
+## Director controls and diagnostics
 
-## Handoff
+**Features → Shake & smoothing** (shortened to **Motion** in very narrow panels) uses checkboxes, numeric drags and a seed field. Under `[camera_shake]`, both `manual_enabled` and `timeline_enabled` default off. Each mode has independent `_cm`, `_degrees`, `_hz` and `_seed` fields. Defaults are 0.6 cm and 0.08° per local axis at 1.4 Hz with seed 1. Limits are 0–100 cm, 0–15°, 0.05–30 Hz and 0–1,000,000. Press Enter to commit the seed. Manual movement lock suppresses manual shake. Timeline shake follows sequence time including the last sample, independent of lock. Replay and slot interpolation suppress shake. Full reset and disable restart the manual clock. An explicit flight trace observes the displayed camera, while the next frame, recorder, quick slots and timeline use the clean base.
 
-**Open settings issue, source review only.** `FreeCamera::Update` calls `RestorePendingOptions` every update. `GameStateManager::RestoreOptions` marks restoration complete even if option data or the window is unavailable, then keeps returning true. This can skip pending HUD, anti-aliasing or motion blur recovery after an interrupted session. Each success also calls `SettingsBackup::SaveOptionValue`, reopening `option_data.bak` on every update. A separate fix should retry pending values and persist the marker once on completion or state changes. Test delayed availability and interrupted sessions before changing recovery.
+The existing `[smooth_camera_settings]` switches control movement, rotation and zoom independently. The matching damping rates default to 14, 1 and 16 and accept 0.1–60. Movement and rotation use the existing cubic decay and zoom uses reciprocal decay. **Clear inertia** discards current input and velocities on the next update. Held input resumes afterward. Nonfinite numeric settings revert to bounded defaults. Check `motion.shake` (0 off, 1 manual, 2 timeline), `motion.clear`, `ui.control` and `config.parse` for transitions, frames, rejected samples and invalid configuration.
 
-1. **Diagnose missing scenery first.** Player-centered loading is a hypothesis. Render Distance edits the camera far plane. Start with a disabled, read-only snapshot after `FreeCamera::Update` and before `SaveCameraState`. Sample monotonic time, frame, final pose, FOV in radians, far plane, freeze and playback states. Label raw coordinates and withhold separation and block IDs until the coordinate frames and game layout are verified. Use a bounded buffer for the overlay and optional local CSV, with no per-frame file writes. In a later authorized offline session, compare freeze, far clip, player proximity and occlusion independently at matched landmarks outdoors and indoors. Restore settings between runs. Leave streaming and player movement unchanged.
-2. **Shot editing.** Define pose ownership and scrubbing, retain quick slots and freeze controls, then add versioned shot files, stable timing, easing and Blender round-trip checks.
-3. **Controls.** Add optional seeded shake, independent damping, movement lock, remapping and player-relative playback while preserving defaults.
-4. **Image controls.** Investigate LOD, visibility, sunlight and reversible resolution changes separately from map residency.
-5. **Optional ReShade support.** Verify connector versions, snapshot timing, absence and clean unload independently. Keep external tools out of the build.
+**Sequencer → Follow player position** is session-only. Every Play, including resume, takes a fresh anchor from the first valid player sample. It adds player translation to the newly evaluated position without changing rotation or saving offsets to FCSEQ. A missing position track prevents startup. A missing or invalid read, motion over 32 m in one update, or an out-of-range result stops before applying the next pose. The jump threshold is a conservative heuristic. Smaller coordinate shifts can go undetected. The existing guarded physics read runs only when needed. There are no player writes. Check `timeline.relative` and `timeline.stop` for anchors and cancellations. Verify motion and camera orientation after stopping, pausing and replaying in an offline session.
+
+**Keybinds → Controller** uses the first XInput device. Uppercase values in `[gamepad]` are `NONE`, `A`, `B`, `X`, `Y`, `LB`, `RB`, `LS`, `RS`, `DPAD_UP`, `DPAD_DOWN`, `DPAD_LEFT`, `DPAD_RIGHT`, `START` and `BACK`. Missing settings use the shipped defaults. Selecting an occupied button swaps the two actions. Duplicates and invalid values are disabled and identified. Clear one conflict with **NONE** first. Controller edits persist in the existing INI. External binding changes require reloading before editing. The `[input]` deadzone defaults to 0.15 (1 disables stick motion), and `swap_sticks` and `swap_triggers` default off. Release buttons and center analog controls after focus changes, reconnect or rebinding. Check `gamepad.connection`, `gamepad.layout`, `gamepad.binding` and `gamepad.edit` for state, suppressed reconnects, conflict counts and persistence. Keyboard shortcuts still use `[keybinds]`.
+
+The menu scales its initial dimensions with DPI, bounds the floating window to the viewport and scrolls the tab strip. Check **Log** for `ui.layout` with `Menu/Navigation`, `Features/Shake+Damping` and `Keybinds/Controller`. Expand both shake groups and verify labels, combos and hints at 100%, 150% and 200%. The offline suite checks clip bounds, controller transitions, legacy defaults, persisted swaps, 3,601 common shake times at 30/60/120 fps, locked replay, clean capture, damping and player discontinuities. Actual input hardware, appearance and feel need an offline game session.
+
+### Roll and startup orientation
+
+The camera basis is authoritative on entry and full reset. Positive roll raises the camera's right vector at level pitch. Info, held movement, timeline and the optional connector use the same conversion. The pitch calculation uses the forward vector's horizontal length. At a pole the right vector supplies the combined heading with zero roll. A leveled view past vertical keeps its zero-roll representation. The first idle frames preserve the imported basis, even beyond the manual pitch limit. The limit applies again on manual rotation.
+
+Check `camera.orientation` for enable or reset, pole handling and idle hold. Under **Info → Rotation**, verify both tilt signs, press full reset and toggle off and on without moving the mouse. Repeat with the camera pointing straight up or down. Offline tests check both signs, poles, idle updates, past-vertical lock transitions and retained camera state. The visible horizon still needs verification in the game.
+
+## Saved timelines and interchange
+
+**Sequencer → Show timeline** toggles the existing docked editor. **New** and **Load** protect unsaved changes with a discard confirmation. Choose a filename before loading. A successful switch clears selection, drag state, preview and playhead. **Save As** creates only a new name. **Save** checks the active file identity and exact contents before publishing a flushed, same-directory staging file by handle. It rejects external edits, read-only targets, links, reparse points and invalid files. Unsupported atomic replacement leaves Save As available. Use a local Windows volume and a single writer. External rename races during the final Windows replace are outside the file format's guarantees. No autosave runs on exit.
+
+Open the tab once or click **Refresh** to list up to 256 timelines in `Sequences` below the config directory. Scanning stops after 1,024 matching directory entries. **Save As** also checks capacity. These file commands run on the UI thread and can stall a render on slow storage. The camera gets a prepared playback copy and never waits on these operations. The transport exchanges small pose and preview values under a short lock. On contention the update skips that sample. See `sequence.file` for outcome, counts, timing and errors, `timeline.start` for preparation and arc samples, and `timeline.stop` for endpoint, frames and skipped updates. User filenames and coordinates stay out of these logs.
+
+Use a 1–40 character ASCII basename with letters, digits, hyphens and underscores. Windows device names are reserved. The extension is `.fcseq`. V1 uses ASCII without BOM, LF or CRLF, a single space between fields and decimal dots. The final newline is optional. Files may contain up to 8 MiB. Example with two positions and independently timed lens and orientation follows.
+
+```text
+FCSEQ 1
+duration 30
+modes linear catmull linear
+motion 1 smooth
+p 0 0 1 0
+p 5 10 1 0
+r 0 0 0 0 1
+f 2 1.0471976
+end
+```
+
+- Duration is positive through 3,600 seconds. Each channel accepts 0–18,000 keys with strictly increasing finite float times from zero through duration. Order is position, rotation, FOV. Modes use `linear` or `catmull` in that order. Motion uses 0/1 for constant speed and `linear`, `in`, `out` or `smooth` for easing.
+- `p` uses seconds then raw trace-space Havok XYZ in metres, within ±1,000,000 per axis. There is no map or origin conversion. `r` uses seconds then unit quaternion XYZW within 0.001 of unit length. Local +X is right, +Y up, +Z forward. Euler order is Y-X-Z. `f` uses seconds then 0.000126–3.13 radians. Catmull lens overshoot is clamped. Check the FOV axis in-game.
+- **+** keys the playhead, replacing a key at that exact time. A drag producing duplicate times is rejected on that track. Enter a duration covering every key and press Enter. Empty tracks leave their channels alone. Playback stops at the last positive key time, or duration for a static pose at zero. Play at the endpoint restarts. Pause before editing. The ruler moves the playhead without applying a pose.
+- Easing warps each track's first-to-last interval before position distance mapping. Ease in squares normalized time, ease out mirrors that curve and smooth uses cubic smoothstep. Linear motion keeps original timing by default. Constant speed allocates time by distance within each uninterrupted run, changing intermediate arrival times. Identical positions preserve holds in eased time. Linear distance is exact. Catmull uses 64 subdivisions per segment (up to 1,151,937 cumulative distances), so tight bends and reversals are approximate. Rotation uses shortest-arc linear interpolation or sign-aligned normalized Catmull. No source key is baked or rewritten.
+
+### Blender verification
+
+Install `tools/blender/freecam_sequence.py` and use **File → Export → Freecam Camera** on a perspective camera without lens shift. Bake the evaluated frame range, one key per frame per channel. Match render and capture aspect. The world transform maps XYZ to XZY and reverses the camera's local Z. **World** scales coordinates and adds the origin. **First camera frame** subtracts the opening position before scale and translation. Choose the XYZ anchor in Freecam metres. The exporter limits each axis to ±100,000 m, defaults to vertical FOV and supports horizontal. Select a new file, then **Refresh** and **Load**. Verify endpoints, a known tilt, a lens change and origin stability in the actual game before relying on framing.
+
+```powershell
+New-Item -ItemType Directory -Force build/director-tests/blender
+blender --background --factory-startup --python-exit-code 1 --python tools/blender/test_export.py -- build/director-tests/blender
+$demo = (Get-ChildItem build/director-tests/blender -Recurse -Filter BlenderDemo.fcseq | Select-Object -First 1).FullName
+Push-Location build/director-tests
+try { & .\fixtures\Release\FreecamFlightTests.exe sequence-blender $demo } finally { Pop-Location }
+```
+
+The optional Blender check covers 61 frames at 29.97 fps, two lens orientations, rejection and frame restoration. Native tests cover strict parsing, malformed and future files, protected and externally edited files, 54,000 keys, held positions, quaternion sign changes and poles, duplicate prevention, 30/60/120 fps, and headless ImGui. The hard-link protection fixture needs a filesystem permitting hard links.
+
+### Windowed capture
+
+**Features → Capture resolution** uses the existing collapsible header, preset combo and buttons. Choose 2560×1440, 2944×1656, 3840×2160 or 7680×4320. The last requires explicit opt-in for each attempt. In an ordinary unmaximized game window, **Try resolution** requests a Win32 resize asynchronously. A fresh client and DXGI buffer match must appear within 5 seconds. Confirm with **Keep size** within 15 more seconds or the worker requests restoration. **Restore window** returns to the original outer rectangle. Stale or changed targets trigger restoration. Verify the original size before explicit unload. Unload only queues a best-effort restore, and process detach does no resizing.
+
+Check `capture.request`, `capture.verify`, `capture.keep`, `capture.restore`, `capture.idle` and `overlay.resize` / `overlay.buffers`. The overlay rebuilds its frame resources and renderer from the actual descriptor on the next present even after a failed resize. The ImGui context stays alive. No engine resolution or swap-chain resize is forced. Test **Restore window** first at the smallest preset. Verify aspect, bars, captured image dimensions, detail, GPU load, input and menu placement at normal and increased DPI. The session, stale-frame checks, buffer bounds and panels have offline tests. Real DX12 behavior, render scale, resource limits and visual quality still need manual verification. Matching buffer dimensions alone cannot establish internal rendering resolution.
+
+## Manual checks and UI conventions
+
+These checks still need an offline game session. Start with **F1** and open the menu with **End**. Verify spacing, snapping, focus and readability at normal and increased DPI. Logs can flag narrow panels but cannot establish visual quality.
+
+- **Features → Lock manual movement** uses the existing checkbox style with a shortcut label. **L** holds the shot and clears translation, rotation, roll, sprint and zoom inertia. Test mouse, stick, wheel and keyboard, including a held key while editing a field. The shortcut ignores active ImGui edits. Unlock discards one update of input. Held controls resume on subsequent updates. Each freecam session starts unlocked. The lock leaves freeze, HUD and player controls alone.
+- **Features → Path recorder** keeps the existing buttons and frame counters. Test **F8** recording and **F9** replay across a stationary hold, then unlock on a pitched and rolled frame. Verify a stationary endpoint before moving. Replay advances once per camera update, with a 100,000-change limit per channel. Wall-clock duration depends on update rate.
+- **Sequencer → Show timeline** keeps the existing Play/Pause control and tracks. Check a combined yaw, pitch and roll endpoint and a frame that overshoots it. Timeline angles use Y-X-Z order. Playback, quick-slot recall, reset, numerical edits and **F2** stepping stay available while locked. Replay or slot interpolation stops a competing timeline. Recording still captures the clean motion.
+- **Features → Flight trace** uses a collapsible header, status text and disabled buttons. Start capture, hide the menu with **End**, then stop and choose **Export CSV**. Verify the count advances with the menu hidden. Capture defaults off and stops on freecam exit or at 18,000 samples (about five minutes at 60 updates/s). The stopped take remains available until replaced or unloaded. Wait for the saved filename before exiting. Each export creates a new `Freecam/flight-####.csv` on the worker. A failed export retains the buffer for retry.
+- **Config → game_options** retains the existing checkboxes. With known initial HUD, AA and motion blur values, change only one option. Check restoration on toggle and normal exit. **Log** uses the existing scrolling list. Check readability and scrolling during capture and after resizing.
+
+### Roll and freeze shortcuts
+
+The **Keybinds** tab uses the existing read-only rows. Change the corresponding lines under `[keybinds]` in `Freecam/config.ini` and press **F5** in freecam. Older INIs acquire missing defaults on first load. The default commands are
+
+```ini
+reset_settings = R + !CTRL
+reset_roll = CTRL + R
+toggle_freeze = P
+cycle_freeze_target = CTRL + P
+```
+
+Press modifiers before the trigger. **Ctrl + R** levels the current roll and cancels pending tilt, including when locked or recording. Release held tilt controls before tilting again. Other motion and zoom continue. The current view direction wins over stale Euler angles. At a vertical pole yaw and roll are ambiguous. A matching manual heading is retained, otherwise the right vector supplies the heading. **R** and gamepad **Y** are the full reset defaults. Replay, slot interpolation and active timeline playback own the shot, including their final update. A roll reset during ownership is ignored. Press again afterward.
+
+**P** toggles the current freeze request. **Ctrl + P** cycles game → player → enemies & NPCs → game. During a freeze the request transfers immediately. While running it only selects a target. Whole-game config takes priority over group selections. Both groups or no target enter the cycle at game. With no target, press **Ctrl + P** then **P**. A new request supersedes a pending frame step so the old target cannot return. This uses the existing entity and pause controls. Actual game response depends on available game data and must be checked visually.
+
+Cycling leaves the INI unchanged. Focus changes, unrelated edits and reloads preserve both target and request. Changing any of `freeze_game`, `freeze_player` or `freeze_entities` reapplies the configured selection, as does a new freecam session. Player controls and manual movement lock are separate.
+
+For either new chord use one trigger with optional generic CTRL, SHIFT or ALT modifiers and optional `!` modifier restrictions. The number row belongs to camera slots. Check conflict warnings before testing. A more specific cycle chord takes precedence over a plain toggle on the same key. An ambiguous roll chord cannot trigger a full reset. The camera consumes up to 16 queued commands per update in press order. Release order, repeats and the overlay's frame reset do not retrigger them. Focus loss, rebinding, keyboard disable, editing and ending freecam discard pending commands.
+
+**Manual visual checks**
+
+- In **Info → Rotation**, check the shortcut below the existing read-only fields. Tilt a pitched shot, lock with **L**, press **Ctrl + R** and release Ctrl first. Verify the horizon, framing, speed and FOV before and after unlocking. Repeat after replay, with smoothing, and during a recording.
+- In **Features**, check the wrapped freeze status and steering hints next to the lock checkbox. When Timeline owns input, hold right mouse over the game area or hide the menu with **End**. Test with the menu hidden, alternate each freeze target, and check player, enemy and world motion separately. Unpause, switch focus, and verify that the game stays running.
+- Capture screenshots of **Keybinds**, **Features**, and the top-left popup at normal and increased DPI. Check for clipping and mouse interference. The existing popup shows the latest key request for about 1.5 seconds and fades for 0.3 seconds. Verify the current key name after rebinding. Set `[gui]` option `notify_freeze = false` for clean capture or `enable_notifications = false` to suppress all notices. Reloads and stepping do not produce freeze notices.
+
+The offline suite checks production command handling, all eight config combinations, synthetic player and entity flags, recorded and saved poses, and headless ImGui popup layout. It cannot verify live keyboard delivery, actual pausing, a real scene's horizon, or final DX12 appearance.
+
+### Optional lock profile
+
+Replace these three lines under the existing `[keybinds]` section. Use **F5** in freecam to reload. Num Lock must produce numpad key events. A missing lock binding defaults to **L**. A conflicting binding leaves the existing action intact and disables only the lock shortcut. See the warning in Features and the Log tab.
+
+```ini
+toggle_movement_lock = Q
+tilt_left = NUM1
+tilt_right = NUM3
+```
+
+## Local evidence
+
+`Freecam/log.txt` records UTC timestamps and a session ID and build at startup. The prior session is retained as `log.previous.txt`. A 256-entry queue drains on the worker roughly every 250 ms and at normal shutdown. The menu shows the latest 512 lines. The file stops growing at 2 MiB. Check `log.loss` and `session.stop` for dropped, shortened or disk-skipped entries. A crash can lose the final batch. A file error is visible in the menu.
+
+| Event | Interpretation |
+|---|---|
+| `lock.binding`, `lock.request`, `lock.apply` | Check for a conflict, the requesting control and the update that cleared motion. No input stream is recorded. |
+| `roll.binding`, `roll.reset` | Check the conflict or owner, accepted or ignored outcome, held tilt, lock, recording and command time in microseconds. |
+| `freeze.binding`, `freeze.cycle`, `freeze.request` | Inspect source, reason, previous and current target, request and tracked flags. `no_target` means all three options are off. `pause_available=0` means the game pause control is unavailable. Even a matching tracked flag cannot confirm a pause. Repeated unchanged menu reloads are counted and summarized. |
+| `input.owner`, `input.commands` | Look for Timeline taking steering input, or command drops above the 16-entry queue limit. Check `lock` separately. |
+| `recorder.stop`, `replay.stop`, `timeline.stop` | Compare counts, channel drops, stop reason and requested versus observed endpoint. Early manual stops can differ. |
+| `trace.stop`, `trace.export` | Inspect duration, sample rate, maximum gap, missing fields, contention drops, export duration and outcome. |
+| `trace.binding`, `trace.mark`, `trace.reference` | Check hotkey conflicts, source, rejection reason, event order, age of the sampled pose at the press and reference ID. |
+| `trace.start`, `trace.observation`, `trace.visibility` | Inspect build gate, reserved bytes, status changes, peak distances in metres (−1 if unavailable), missing data, failed reads, transitions and per-sample mean and maximum CPU wall time in microseconds. Only the first 12 observation transitions are logged. The summary counts the rest. |
+| `camera.timing`, `ui.layout`, `ui.dpi` | Timing summarizes the mod update about every ten seconds and on deactivation. Check mean and maximum CPU time and updates taking at least 4 ms. This excludes GPU time. Compare panel, available width, scale and narrow warnings against a screenshot. |
+
+Only explicit traces collect continuous positions. The index counts accepted camera updates. Elapsed seconds use a steady clock from the first accepted sample. FOV is in radians. Blank numeric fields mean unavailable. Freeze flags reflect the mod's tracked state. Playback flags include the update applying the final sample.
+
+### Settings recovery
+
+`option_data.v2.bak` holds a 12-byte versioned record. Mask bits 1, 2 and 4 identify HUD, AA and motion blur. The mod validates the mask, complements and ranges and flushes a replacement file before setting nonzero values to zero. A zero mask indicates no pending recovery. Steady updates skip disk access. Recovery retries missing pointers, accepts already-equal values and preserves newer nonzero choices. A live zero cannot distinguish suppression from a later intentional choice of zero.
+
+The first save on a change is synchronous. Sharing or lock violations (Windows 32/33) and access denied (5) during replacement allow four more attempts. Each delay counts **2, 4, 8, then 16 subsequent updates** from the failure or the update that consumes a failed result. The existing `Freecam::Run` loop pumps one queued write per iteration. Updates never sleep or wait for a retry. A harness should call `backup.Update(options, window)` with current pointers, then `backup.Pump()` once per tick while `HasWork()` is true. With a pump every tick, four failed retries take 34 updates after the initial failure, including completion checks.
+
+The worker receives only option values. The next update rechecks intent and live values before suppression. Missing fields consume retry slots without redundant writes. A newer setting or a disable cancels pending suppression. A new option arriving during the final write gets its own budget (`outcome=new_request`). If a successful write has already been superseded, the worker corrects its mask. Restoration retires each bit in memory immediately, even when disk cleanup fails. Explicit unload finishes pending cleanup on the mod worker after hooks stop. No retry thread starts or waits during DLL detach.
+
+Use **Log** to inspect `settings.backup` for the stage, Windows error, mask and milliseconds. `settings.contention` reports the schedule, pending or unavailable bits, cleanup, outcome and elapsed time. After exhaustion a fresh configuration request can try again. A missing path, read-only file, directory or reparse point at the backup or temporary file stops the write. A persistent failure or interruption before cleanup can leave an older disk record. Inspect `settings.wait`, `settings.retry` and `settings.recover` and verify the game options before continuing. Malformed records disable suppression for the session. Legacy `option_data.bak` lacks a reliable mask and is preserved without applying it. Keep the profile and record together until recovery finishes.
+
+Run the CTest command above with `-R options-` for the focused suite. It covers non-delete-shared targets, a blocked temporary file, delayed or invalid fields, cancellation before and after commit, a changed final retry, exhaustion, protected files, cleanup on unload, 384 restart combinations and the original recovery and steady-state cases. For an in-game check, use the existing **Config** controls to change one option at a time, disable freecam and compare HUD, AA and motion blur to the originals. Check **Log** for the matching mask and no repeated writes while idle. The UI is unchanged. Actual game timing and visual restoration remain unverified.
+
+## Scene diagnostics
+
+Use the standard DLL for scenery, detail, occlusion and lighting. It can also measure camera timing and visual changes during an effect test. Only the optional IGCS build can report connector capabilities and camera feed state. Connecting may pin that DLL until game exit. Keep the two DLLs in separate test sessions. Both builds leave the environment and effect controls under the operator's control.
+
+Open **Features → Flight trace** and choose a **Marker type**. Check **Measure center** before starting if you want visual measurements. This setting defaults off and stays local to the menu session. Start the trace, hide the menu with **End** and keep the feature of interest centered. Let it run a second before and after each change. **F6** alternates the pair for the selected type. Each type remembers its own next action during a trace. Use the two buttons to correct the order. The selected type carries over to the next trace, which resets each pair to its first event.
+
+| Marker type | Two events | Useful comparison |
+|---|---|---|
+| Scenery | `missing`, `returned` | Follow the matched-view steps below. Compare separation and tile changes against gaps in presentation, local memory usage and actor updates. |
+| Detail | `low_detail`, `high_detail` | Approach the same textured landmark slowly and fly back. Keep the lens, output size and post-processing fixed. Repeat on grass separately. |
+| Occlusion | `obscured`, `revealed` | Cross a doorway or wall edge slowly, then reverse direction. Repeat in open space at a similar distance. Keep a clip showing which surface moved into view. |
+| Lighting | `light_a`, `light_b` | Hold a shot on a fixed shadow edge or a neutral wall. Compare a stationary baseline with one brief use of the existing **Cycle Weather Time** control. Record visible weather and whether time was frozen. For a timing test use a timeline with a held pose. |
+| Effects | `effect_a`, `effect_b` | Play the same sequence twice. Mark two distinct cue times on one run with effects unchanged and on another with a single manually varied effect. Note the effect name and values separately. Keep camera shake off. |
+
+Stop and **Export CSV** before replacing the capture. Keep `Freecam/flight-####.csv`, the corresponding `Freecam/log.txt` and a matching clip or before/after screenshots. Include the build variant and DLL hash when comparing local builds that share a dirty Git ID. A marker records a human observation. If the clip shows a change during a game stall the marker can refer to an older camera sample.
+
+### Signals and interpretation
+
+The 87-column CSV preserves the original 42 columns and the next 36 scene fields. Columns 79 through 86 describe the player block frame and tile offsets. Column 87 is the optional scenery preview mask. Match `trace_id` to `trace.scene` within one logger session. Blank fields mean unavailable. Capture stays limited to 18,000 camera samples and 256 marks. Trace export, cue calculation and marker review run on the existing worker. No camera update waits for the GPU, performs diagnostic file I/O or allocates trace storage.
+
+- **World and projection.** On Ww2720 only, the checked reads use the same local reference revision as the block fields below. `cs/camera.rs` places aspect and near plane at camera offsets 0x54 and 0x58. `cs/world_chr_man.rs` places the update-priority vector at 0x1F210, then remaining near and far character update budgets at 0x1F230 and 0x1F234. The MSVC 2015 layout in `shared/stl/src/vector.rs` places the allocator first. One 32-byte copy reads the pointers and budgets starting at 0x1F218. Reject empty storage, misalignment, unordered bounds, capacity or budgets over 65,536. No entry is dereferenced. `actor_priority_count` describes a character update list. It cannot confirm world geometry residency, mesh LOD or occlusion decisions. `trace.context` summarizes valid projections, actor data, invalid headers, count changes and timing availability.
+- **Presentation.** `present_id` identifies an observed DX12 Present callback. The first paired Present attaches to the latest completed camera sample using the same steady clock. Multiple camera updates can precede one Present. Pairing is approximate and does not prove which pose produced a frame. `present_gap_ms` measures the interval between observed callbacks, including repeats. `trace.present` summarizes repeats, lock contention, gaps above 50 ms, the peak gap and feed changes. `trace.surface` records buffer size, DXGI format and link state. `trace.budget` reports DXGI success or HRESULT. The local memory figures are the process usage and budget in bytes on adapter node zero, queried at most twice a second. Check `budget_age_ms` before comparing. Exceeding the budget is a clue only.
+- **Center measurement.** The render thread optionally copies the central 64 × 64 pixels before Freecam's ImGui draw, at most every 100 ms. RGBA8, BGRA8 (including sRGB) and RGB10A2 UNORM are supported. A 16 KiB staging buffer per sampled back buffer uses the existing fence. No additional GPU wait is issued. No images are written. `center_probe` distinguishes off, interval, pending, ready, unsupported and failed. Only ready rows carry measurements. Pending samples may remain at stop, resize or after a dropped result. A new capture discards old results. `trace.center` reports counts, errors and CPU readback costs. Values are normalized encoded RGB means, weighted luma (0.2126 R + 0.7152 G + 0.0722 B), luma standard deviation and mean absolute neighboring luma difference. These depend on exposure, motion, format, HUD, other overlays and hook order. They cannot identify a shader, sun direction or the selected LOD. A ReShade effect may run after this sample.
+- **Lighting and timing.** `lighting.cycle` and `lighting.speed` identify the control and outcome. `cycle_requested` and `cycle_step_raw` describe the existing mod control. Neither the game clock nor actual weather is inferred. `play_id` matches `timeline.start`. `timeline_s` and `play_end_s` include the final applied frame. The three input times are per-channel eased inputs before any constant-speed distance mapping. Empty tracks stay blank. During export, a lighting or effect A/B pair on one increasing playback gives a linear trial factor from 0 to 1 in the corresponding `*_mix_probe` column. A missing, repeated, reversed or cross-play endpoint cannot define a blend. `trace.cues` reports accepted, rejected, incomplete and skipped counts. This calculation never invokes an effect or changes the timeline.
+- **Connector.** `igcs_feed` distinguishes standard build, disconnected, paused, no valid pose and a sent frame. On an explicit connection the optional build checks exported function names only. `connector.effects` and `effect_export_mask` report bits 0–9 in order for add path, remove path, clear paths, append snapshot, insert before, append after, update, remove snapshot, set state and interpolate. A complete mask is 1023. The presence of exports and a sent pose cannot verify runtime shader values or visual output.
+- **Coverage.** `trace.window` reports sample age at each of the first 12 marks and summarizes a quarter second on either side. Check sample and paired counts, completed measurements, peak gaps, over-budget observations, actor and projection availability and playback ID. Further windows are counted as suppressed. All accepted marks remain in the CSV. Check `log.loss` for queue loss.
+
+### Build and verification
+
+Use the x64 Release commands above with fresh `build/scene` and `build/scene-tests` directories and explicit `-DFREECAM_IGCS=OFF`. For the connector variant use `build/scene-igcs` and `build/scene-igcs-tests` with `-DFREECAM_IGCS=ON`. Leave `DLL_OUTPUT_DIR` empty and enable tests only in the test directories. Build all targets there to include the isolated connector fixture. Run the full CTest suite, or focus on these checks.
+
+```powershell
+ctest --test-dir build/scene-tests -C Release -R "scene-|visibility-" --output-on-failure
+ctest --test-dir build/scene-igcs-tests -C Release -R "scene-|visibility-|connector-" --output-on-failure
+```
+
+The offline cases cover checked reads, rejected values, independent markers, real timeline samples and endpoints, CSV alignment, missing and stale render results, bounded logging, connector discovery with a partial mock API and high-DPI panel layout. `scene-warp` copies a known color patch on the Windows D3D12 software renderer without a game or window. The existing combo, checkbox, two buttons and wrapped text share the Flight trace panel. Check `ui.layout` for Center, Scene, VisibilityMarks and Reference. Verify button wrapping and labels at 100%, 150% and 200%, menu-hidden markers, resize during a trace, memory availability and center alignment with a high-contrast landmark. Real hardware overhead, game object layouts, hook ordering, actual visibility and lighting, and the live connector still require a game session.
+
+## Matched-view flight comparison
+
+1. Pick a recognizable outdoor landmark. Select **Scenery** in **Features → Flight trace** with freecam active, start the trace, then hide the menu with **End**. Keep the original FOV, weather, time and far plane for comparison.
+2. Press **F6** when scenery disappears. The next press marks its return. The shortcut follows the last event even if you used **Mark missing** or **Mark returned** in the menu. Set `mark_visibility = F6` in `[keybinds]` to change it. Legacy actions win conflicts. The buttons still work.
+3. Use **L** to hold the camera. Enable **Hold reference** to keep comparing against the selected mark while adding more. This checkbox only holds a sample. Unchecking follows the latest mark. Watch camera displacement, view rotation, FOV, player distance, far plane and the three tracked freeze flags. Check landmarks even when the deltas are zero.
+4. Compare frozen and running conditions, allowing time to settle. Separately test a modest increase to **Info → Camera → Render Distance**, then restore it. Mark returns and new gaps. Stop and **Export CSV** before replacing the capture. Export remains available after disabling freecam.
+5. Recreate the view with the player safely staged nearby, using landmarks to align shots across sessions. Repeat at a doorway or occluder and in an interior. Note reduced detail separately from missing ground. Compare markers and sample gaps against footage. Player-centered loading is still a hypothesis.
+
+The existing collapsible panel, buttons, checkbox and read-only labels are the only visual controls. Check the Keybinds row, conflict message, wrapping, held reference and marker order at normal and increased DPI. Check for clean output with the menu hidden. The mod adds no marker overlay. The offline suite uses synthetic objects. Live input timing, field alignment, tile transitions, actual residency and visual appearance still require manual validation.
+
+### Reading a visibility trace
+
+The original 18 CSV columns stay first. The added columns cover horizontal XZ and 3D separation in metres, normalized forward and up vectors, observed player block, estimated camera tile, status, checked-read failure, origin segment, marker details, reference and changes. The estimate describes a grid coordinate only. There is no mesh, collision or residency test.
+
+Markers are optional. Up to 256 markers attach to the latest completed sample, including when updates stall. The marker time is recorded separately from sample time. Multiple marks on the same row use matching pipe-separated ID, event, source and time lists. Sample numbers start at zero and marker IDs at one. Rows compare against the reference active at sample time. A new mark affects subsequent rows. Camera displacement and full orientation difference are magnitudes. FOV, player separation and far-plane changes are signed current minus reference. Angles of change are in degrees.
+
+Only a contiguous small-tile observation with a stable player anchor permits camera displacement comparison. A player block change, missing anchor, dropped update or drift over 1 m from the segment's initial local-minus-Havok translation starts a new segment. This tolerance is a diagnostic heuristic. A blank displacement is inconclusive. The other comparisons remain independent. Align separate takes visually.
+
+### Coordinate and build evidence
+
+The read-only layout reference is `fromsoftware-rs` revision `8f76807d4bb5df9e71cedf35592a12cb11c7888c`, under `crates/eldenring/src`. No reference code or binary is linked.
+
+- `cs/camera.rs` identifies CSCam matrix columns 1, 2 and 3 as up, forward and Havok position. The matrix begins at 0x10, position at 0x40, FOV at 0x50 and far plane at 0x5C. A finite, near-unit right-handed basis is required for orientation comparisons.
+- `cs/world_chr_man.rs` describes the player set starting at 0x10EE0 with its entry pointer at +0x18. The existing first player entry, ChrIns modules +0x190, physics module +0x68 and position +0x70 agree with `cs/chr_ins.rs`, `cs/chr_ins/module.rs` and `cs/chr_ins/module/physics.rs`. `position.rs` identifies Havok and block displacements in metres. Only simultaneous positions are subtracted for separation.
+- `rva.rs` associates Ww2720 with English 2.7.2.0. At opt-in the executable name, US English translation and both file and product version must match. Otherwise the extra block read stays off. Existing pose channels still supply separation. Checked copies use the current process only and discard partial reads. No pointer is retained across updates.
+- For Ww2720, PlayerIns follows a 0x580-byte ChrIns. Its 8-byte handle at 0x6B0 and session entry at 0x6B8 precede block-local XYZ and yaw at 0x6C0 and the current ID at 0x6D0. One 20-byte copy covers these fields. `cs/block_id.rs` orders area, X, Z and variant from high to low byte. Sentinel, malformed and implausible fields are rejected. Only m60 and m61 with variant 00 and local X/Z in [−128, 128) qualify for tile estimation.
+- The [Souls Modding Wiki map overview](https://soulsmodding.com/doku.php?id=er-refmat%3Amap-overview) documents tile centers and grid direction. For each axis, add `floor((playerLocal + cameraHavok − playerHavok + 128) / 256)` to the player's small-tile index. Conservative X/Z sanity bounds are 32–63 / 28–63 for m60 and 40–59 / 32–55 for m61. These are implementation guards. They do not prove a tile exists. Dungeon, variant and out-of-range tile estimates stay blank.
+
+### Repeating a visibility shot
+
+Use **Features > Flight trace** and start a capture. The flight sample panel shows the camera in the player's block coordinates, when available. The Haligtree pilot accepts only m15_00_00_00 on Ww2720. It uses the same fields already read during capture. Subtract player physics XYZ from block-local player XYZ to obtain the estimated translation (`block_origin_*`). Add that to raw camera XYZ for `camera_in_player_block_*`. Match the block, estimated pose, field of view, facing and landmarks across launches. A segment ID is meaningful only inside one trace. A missing pose, drop, player block change or translation shift over one metre breaks continuity. The translation assumes shared axes and still needs in-game validation. No display group or current floor is inferred.
+
+### Camera scenery preview
+
+Start a flight trace in Features. Optional scenery.txt next to config.ini is read once on initialization. FCVIS1 takes four decimal map fields, the proposed floor group and piece count. Each entry has a part name, a box count and six floats per box (map-space min XYZ, max XYZ). Limits are 32 KiB, 32 parts and 128 boxes total. Entry order defines bit numbers from zero. The decimal scenery_mask stays blank without a valid matching frame, zero means no demand. An intersection with the camera frustum can overestimate visibility. A 300 ms hold smooths exits and resets on missing data, origin breaks and new captures.
+
+Check scenery.load for rejection, scenery.change for the first 12 transitions and scenery.stop for union, missing frames, suppressed changes and drops. Trace timing includes selection. No writes to map memory. The separately generated overlay takes effect at map load and stays active even if the preview says zero. The pilot uses m15_00_00_00 only. Verify against the exterior replay at 31 and 43 seconds, then look away, stop tracing, check UI wrapping at narrow widths and repeat with the control overlay. The in-game origin estimate, actual loaded pieces and visual outcome still need confirmation.
+
+On the supported m60 and m61 grids the camera coordinates are relative to the **player's** tile center. Signed `tile_delta_x` and `tile_delta_z` are the estimated camera tile minus the player's tile. Zero means the same tile and blank means unavailable. For an offline field test, keep the player still and move the camera horizontally at fixed height. Mark a missing landmark and its return on the reverse pass. Compare transitions against tile offsets, center detail, memory and frame times. Repeat at a second height and check whether the landmark returns at the same boundary. A grid crossing alone cannot establish residency, LOD or the streaming origin.
+
+At stop, `trace.map` counts Haligtree estimates, valid field estimates, samples in different tiles, out-of-bounds estimates and peak absolute offsets per axis. The peaks may occur at different times. `trace.visibility` reports drops indirectly through segment changes and `trace.stop` gives the actual drop count. Coordinates are confined to the panel and opt-in CSV. Check the map lines at 100%, 150% and 175% DPI, including a narrow menu. Verify the panel and `trace.map` agree across a boundary and a return. Live validation is pending. The diagnostic never changes visibility, LOD or streaming.

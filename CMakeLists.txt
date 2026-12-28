@@ -51,6 +51,16 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_BINARY_DIR}/generated
 option(FREECAM_BUILD_TESTS "Build offline camera playback tests" OFF)
 if(FREECAM_BUILD_TESTS)
     enable_testing()
+    # Real hidden-window D3D12/ImGui menu, with no DLL entry point or installed hooks.
+    set(OVERLAY_SOURCES ${SRC})
+    list(FILTER OVERLAY_SOURCES EXCLUDE REGEX "/(dllmain|freecam)\\.cpp$")
+    add_executable(FreecamOverlayTests tests/overlay_startup.cpp ${OVERLAY_SOURCES} src/hook/daytime_update.asm)
+    add_dependencies(FreecamOverlayTests GenerateBuildInfoHeader)
+    target_include_directories(FreecamOverlayTests PRIVATE src ${CMAKE_BINARY_DIR}/generated)
+    target_link_libraries(FreecamOverlayTests PRIVATE extern::all d3d12 dxgi d3dcompiler Shell32 Version)
+    set_target_properties(FreecamOverlayTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/overlay-fixture")
+    add_test(NAME overlay-startup COMMAND FreecamOverlayTests "${CMAKE_SOURCE_DIR}/config/config.ini")
+    set_tests_properties(overlay-startup PROPERTIES TIMEOUT 45)
     add_executable(FreecamCaptureTests tests/capture_test.cpp src/utils/debug.cpp)
     target_include_directories(FreecamCaptureTests PRIVATE src)
     target_link_libraries(FreecamCaptureTests PRIVATE imgui)
@@ -78,4 +88,42 @@ if(FREECAM_BUILD_TESTS)
                           timeline-midpoint timeline-end timeline-overshoot timeline-limit)
         add_test(NAME ${case} COMMAND FreecamPlaybackTests ${case})
     endforeach()
+
+    add_executable(FreecamFlightTests
+        tests/flight.cpp
+        tests/sequencer.cpp
+        tests/director.cpp
+        tests/scene.cpp
+        src/core/timeline/sequence_library.cpp
+        src/core/config/config.cpp
+        src/core/input/input.cpp
+        src/core/free_camera.cpp
+        src/core/settings_backup.cpp
+        src/core/features/game_state_manager.cpp
+        src/core/features/camera_state_manager.cpp
+        src/core/features/flight_trace.cpp
+        src/core/features/flight_observation.cpp
+        src/core/features/frame_stepper.cpp
+        src/core/features/path_recorder.cpp
+        ${SEQUENCE_SOURCES}
+        src/utils/debug.cpp
+        src/utils/types.cpp
+    )
+    add_dependencies(FreecamFlightTests GenerateBuildInfoHeader)
+    target_include_directories(FreecamFlightTests PRIVATE src ${CMAKE_BINARY_DIR}/generated)
+    target_link_libraries(FreecamFlightTests PRIVATE imgui mINI ModUtils Version d3d12 dxgi)
+    # Config resolves its INI relative to the executable. Keep fixtures away from the DLL.
+    set_target_properties(FreecamFlightTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/fixtures")
+    foreach(case IN ITEMS movement-lock mixed-rotation locked-playback flight-trace trace-export keybindings log-stress
+                          roll-reset roll-replay roll-inertia command-order freeze-targets freeze-config freeze-popup
+                          visibility-reads visibility-grid scenery-preview visibility-marks visibility-command visibility-capacity visibility-panel
+                          scene-world scene-lighting scene-effects scene-present scene-center scene-warp
+                          options-cycle options-recovery options-invalid options-failure
+                          options-contention options-cancel options-budget options-cleanup options-restarts
+                          sequence-format sequence-validation sequence-files sequence-protection sequence-motion
+                          sequence-camera sequence-edit sequence-capacity sequence-panel
+                          director-shake director-relative director-damping director-pad director-ui director-orientation)
+        add_test(NAME ${case} COMMAND FreecamFlightTests ${case} "${CMAKE_SOURCE_DIR}/config/config.ini")
+    endforeach()
+    set_tests_properties(keybindings director-pad PROPERTIES RESOURCE_LOCK config_fixture)
 endif()
