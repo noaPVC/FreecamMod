@@ -1,6 +1,7 @@
 #pragma once
 #include "core/config/con_var.h" 
 #include "core/features/frame_stepper.h"
+#include "core/features/flight_trace.h"
 #include "core/features/game_state_manager.h"
 #include "core/features/path_recorder.h"
 #include "core/features/camera_state_manager.h"
@@ -8,6 +9,7 @@
 #include "utils/types.h"
 
 class FreeCamera {
+    FlightTrace flightTrace{};
     ConVar<bool>  freezeGame             { "freecam", "freeze_game",                  true  };
     ConVar<bool>  freezeEntities         { "freecam", "freeze_entities",              true  };
     ConVar<bool>  freezePlayer           { "freecam", "freeze_player",                true  };
@@ -40,9 +42,11 @@ class FreeCamera {
 
 public:
     FreeCamera() {}
+    FlightTrace& GetFlightTrace() { return flightTrace; }
 
     void Initialize(const std::filesystem::path& directory) {
         gameStateManager.InitializeOptions(directory);
+        flightTrace.LoadScenery(directory / "scenery.txt");
     }
     void PumpOptionRetry() { gameStateManager.PumpOptionRetry(); }
     void FinishOptionRetry() { gameStateManager.FinishOptionRetry(); }
