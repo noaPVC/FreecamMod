@@ -11,6 +11,21 @@ Quaternion Orientation(const GameData::Camera& camera) {
 }
 }
 
+bool Timeline::Configure(Repeat repeat, float rate, float holdSeconds) {
+    std::lock_guard lock(transport);
+    if (IsPlaying() || unsigned(repeat)>unsigned(Repeat::Reverse) ||
+        !(rate>=.1f && rate<=4 && holdSeconds>=0 && holdSeconds<=10)) {
+        LOG_WARN("timeline.transport source=sequencer outcome=rejected reason=busy_or_limits");
+        return false;
+    }
+    if (repeat!=PlaybackMode()) backwards=false;
+    mode=unsigned(repeat);
+    speed=rate;
+    lead=holdSeconds;
+    LOG_INFO("timeline.transport source=sequencer outcome=ready mode=%u rate=%.2f hold_s=%.2f",mode,speed,lead);
+    return true;
+}
+
 bool Timeline::SetRelative(bool enabled) {
     std::lock_guard lock(transport);
     if (IsPlaying()) return false;
@@ -42,14 +57,25 @@ bool Timeline::Play(const char* source) {
     translation.Reset();
     std::swap(playback, prepared); // The displaced vectors are destroyed after unlocking.
     requestedEnd = end;
-    if (GetTime() >= end) time = 0;
-    elapsed = GetTime();
+    const auto repeat=PlaybackMode();
+    if (repeat==Repeat::Reverse) {
+        if (GetTime()<=0 || GetTime()>end) time=end;
+    } else if (repeat==Repeat::PingPong) {
+        if (GetTime()>=end) { time=end; backwards=true; }
+        if (GetTime()<=0) backwards=false;
+    } else if (GetTime()>=end) time=0;
+    elapsed=GetTime();
+    hold=(elapsed==0 || (repeat==Repeat::Reverse && elapsed==end)) ? lead : 0;
+    remaining=float(hold);
+    turns=0;
     started = now;
     playbackFrames = 0;
     if (!++playbackId) ++playbackId;
     editPosition.reset();
     editFov.reset();
     playing = true;
+    LOG_INFO("timeline.transport source=%s mode=%u rate=%.2f hold_s=%.2f direction=%d",source,mode,speed,hold,
+        (backwards || repeat==Repeat::Reverse)?-1:1);
     LOG_INFO("timeline.start source=%s start_s=%.4f requested_end_s=%.4f limit_s=%.4f keys=%zu constant=%d ease=%d arc_samples=%zu prepare_ms=%.3f play_id=%u",
         source, elapsed, requestedEnd, editor.duration, editor.Count(), editor.constantSpeed, int(editor.ease),
         playback.Samples(), std::chrono::duration<double, std::milli>(now - began).count(), playbackId);
@@ -59,6 +85,8 @@ bool Timeline::Play(const char* source) {
 void Timeline::StopLocked(const char* reason) {
     if (!playing.exchange(false)) return;
     translation.Reset();
+    remaining=0;
+    LOG_INFO("timeline.transport source=stop mode=%u turns=%llu remaining_s=%.3f",mode,turns,hold);
     LOG_INFO("timeline.stop reason=%s requested_end_s=%.4f observed_s=%.4f frames=%u wall_s=%.3f skipped=%u",
         reason, requestedEnd, GetTime(), playbackFrames, std::chrono::duration<double>(Clock::now() - started).count(),
         skipped.exchange(0));
@@ -87,8 +115,30 @@ bool Timeline::Update(GameData::GameRend* rend, float dt, uintptr_t worldPointer
     if (active) {
         if (!std::isfinite(dt) || dt < 0) { StopLocked("invalid_delta"); return false; }
         ++playbackFrames;
-        elapsed += dt;
-        const float t = std::min(static_cast<float>(elapsed), requestedEnd);
+        const double wait=std::min(hold,double(dt));
+        hold-=wait;
+        remaining=float(hold);
+        const double step=(double(dt)-wait)*speed;
+        const double end=requestedEnd;
+        const auto repeat=PlaybackMode();
+        const bool reverse=repeat==Repeat::Reverse;
+        // Fold a large delta in one operation. All tracks, trace timestamps
+        // and camera shake consume the same folded playhead.
+        if (repeat==Repeat::PingPong) {
+            const double phase=(backwards?2*end-elapsed:elapsed)+step;
+            const double next=std::fmod(phase,2*end);
+            const double count=std::floor(phase/end)-(backwards?1:0);
+            turns+=uint64_t(std::clamp(count,0.,1.e9));
+            backwards=next>=end;
+            elapsed=backwards?2*end-next:next;
+        } else {
+            elapsed+=reverse?-step:step;
+            if (repeat==Repeat::Loop && elapsed>=end) {
+                turns+=uint64_t(std::min(std::floor(elapsed/end),1.e9));
+                elapsed=std::fmod(elapsed,end);
+            }
+        }
+        const float t=float(std::clamp(elapsed,0.,end));
         const auto& s = playback.shot;
         if (freeCamera.GetPathRecorder().IsPlaying() || freeCamera.GetCameraStateManager().IsInterpolating()) {
             relativeIssue = "Timeline stopped for replay or slot interpolation.";
@@ -126,7 +176,8 @@ bool Timeline::Update(GameData::GameRend* rend, float dt, uintptr_t worldPointer
                 SequenceLimits::MinFov, SequenceLimits::MaxFov));
         if (!s.rotation.GetKeyframes().empty())
             freeCamera.SetTimelineRotation(*camera, s.rotation.Evaluate(playback.ChannelTime(s.rotation, t)));
-        if (t >= requestedEnd) StopLocked(elapsed > requestedEnd ? "overshoot" : "end");
+        if (repeat==Repeat::Once && t>=requestedEnd) StopLocked(elapsed>end ? "overshoot" : "end");
+        if (reverse && t<=0) StopLocked(elapsed<0 ? "overshoot" : "end");
     } else {
         if (editPosition) camera->matrix.position() = *editPosition;
         if (editFov) freeCamera.SetTimelineFov(*camera, *editFov);
@@ -166,13 +217,17 @@ bool Timeline::Replace(Sequence document) {
     ++revision;
     std::lock_guard lock(transport);
     time = 0;
+    backwards=false;
     editPosition.reset();
     editFov.reset();
     return true;
 }
 
 void Timeline::SetTime(float value) {
-    if (!IsPlaying() && std::isfinite(value)) time = std::clamp(value, 0.f, editor.duration);
+    if (!IsPlaying() && std::isfinite(value)) {
+        time=std::clamp(value,0.f,editor.duration);
+        backwards=false;
+    }
 }
 
 bool Timeline::SetMaxTime(float value) {

@@ -10,6 +10,7 @@ class SequencePanel {
     std::string choice, pendingLoad;
     char name[Fcseq::MaxName + 2]{};
     bool badDuration = false;
+    float timelineRate=1, timelineLead=0;
 
     void Switch() {
         const bool ok = pendingLoad.empty() ? library.New(true) : library.Load(pendingLoad, true);
@@ -122,6 +123,26 @@ public:
         if (active) ImGui::TextWrapped("Pause to switch or edit timelines.");
         else ImGui::TextWrapped("%s", library.Status().c_str());
 
+        ImGui::SeparatorText("Playback");
+        static ImHelpers::LayoutLog playbackLayout;
+        playbackLayout.Observe("Sequencer/Playback",ImGui::GetFontSize()*15);
+        int mode=int(timeline.PlaybackMode());
+        const char* modes[]={"Once","Loop","Ping-pong","Reverse once"};
+        float speed=timeline.Rate(),lead=timeline.Lead();
+        ImGui::SetNextItemWidth(-1);
+        bool edit=ImGui::Combo("##Playback mode",&mode,modes,4);
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::SliderFloat("##Rate",&speed,.1f,4.f,"Speed  %.2f x",ImGuiSliderFlags_AlwaysClamp))
+            timelineRate=speed;
+        if (ImGui::IsItemDeactivatedAfterEdit()) { speed=timelineRate; edit=true; }
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::SliderFloat("##Lead",&lead,0.f,10.f,"Start hold  %.1f s",ImGuiSliderFlags_AlwaysClamp))
+            timelineLead=lead;
+        if (ImGui::IsItemDeactivatedAfterEdit()) { lead=timelineLead; edit=true; }
+        ImHelpers::Tooltip("Hold the starting view before motion. Playback settings stay in this session.");
+        if (ImGui::Button("Reset playback")) { mode=0; speed=1; lead=0; edit=true; }
+        if (edit) timeline.Configure(Timeline::Repeat(mode),speed,lead);
+        if (timeline.Remaining()>0) ImGui::TextWrapped("Holding %.1f s",timeline.Remaining());
         ImGui::SeparatorText("Motion");
         bool relative = timeline.Relative();
         if (ImGui::Checkbox("Follow player position", &relative)) timeline.SetRelative(relative);

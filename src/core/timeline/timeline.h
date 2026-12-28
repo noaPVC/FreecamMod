@@ -28,6 +28,12 @@ class Timeline {
     std::atomic<const char*> relativeIssue{nullptr};
     std::atomic<unsigned> skipped{0};
     double elapsed = 0;
+    double hold = 0;
+    unsigned mode = 0;
+    float speed = 1, lead = 0;
+    bool backwards = false;
+    uint64_t turns = 0;
+    std::atomic<float> remaining{0};
     unsigned playbackFrames = 0;
     unsigned playbackId = 0;
     float requestedEnd = 0;
@@ -37,6 +43,12 @@ class Timeline {
 public:
     explicit Timeline(FreeCamera& camera) : freeCamera(camera) {}
     bool Update(GameData::GameRend* rend, float dt, uintptr_t worldPointer = 0, const GameData::ChrIns* player = nullptr);
+    enum class Repeat : unsigned { Once, Loop, PingPong, Reverse };
+    bool Configure(Repeat repeat, float rate, float holdSeconds);
+    Repeat PlaybackMode() const { return Repeat(mode); }
+    float Rate() const { return speed; }
+    float Lead() const { return lead; }
+    float Remaining() const { return remaining.load(); }
     bool SetRelative(bool enabled);
     bool Relative() const { return relative; }
     const char* RelativeIssue() const { return relativeIssue.load(); }

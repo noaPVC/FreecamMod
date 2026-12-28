@@ -188,7 +188,7 @@ if(FREECAM_BUILD_TESTS)
                           scene-world scene-lighting scene-effects scene-present scene-center scene-warp
                           options-cycle options-recovery options-invalid options-failure
                           options-contention options-cancel options-budget options-cleanup options-restarts
-                          sequence-format sequence-validation sequence-files sequence-protection sequence-motion
+                          sequence-format sequence-validation sequence-files sequence-protection sequence-motion sequence-transport
                           sequence-camera sequence-edit sequence-capacity sequence-panel
                           director-shake director-relative director-damping director-pad director-ui director-orientation)
         add_test(NAME ${case} COMMAND FreecamFlightTests ${case} "${CMAKE_SOURCE_DIR}/config/config.ini")

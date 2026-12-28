@@ -152,6 +152,35 @@ struct Stage {
     GameData::Camera pose{};
     Stage() { rend.csDebugCam = &pose; pose.fov = 1; }
 };
+void Transport(const fs::path& dir) {
+    Stage s;
+    auto& t=s.timeline;
+    using R=Timeline::Repeat;
+    CHECK(t.Replace(Fixture()));
+    const auto revision=t.Revision();
+    CHECK(!t.Configure(R::Once,NAN,0) && !t.Configure(R::Loop,4.1f,0));
+    CHECK(!t.Configure(R(7),1,0) && !t.Configure(R::Once,1,11));
+    CHECK(t.Configure(R::Loop,2,1) && t.Play());
+    CHECK(!t.Configure(R::Once,1,0));
+    CHECK(t.Update(&s.rend,.75f) && t.GetTime()==0 && t.Remaining()==.25f);
+    CHECK(t.Update(&s.rend,.75f) && t.GetTime()==1 && t.Remaining()==0);
+    CHECK(t.Update(&s.rend,401.5f) && t.GetTime()==0 && t.IsPlaying());
+    t.StopPlay();
+    CHECK(t.Configure(R::PingPong,1,0) && t.Play());
+    CHECK(t.Update(&s.rend,4) && t.GetTime()==4);
+    CHECK(t.Update(&s.rend,.25f) && t.GetTime()==3.75f);
+    t.StopPlay();
+    CHECK(t.Play() && t.Update(&s.rend,.25f) && t.GetTime()==3.5f);
+    CHECK(t.Update(&s.rend,11.5f) && t.GetTime()==0);
+    t.StopPlay();
+    CHECK(t.Configure(R::Reverse,.5f,1) && t.Play());
+    CHECK(t.Update(&s.rend,2) && t.GetTime()==3.5f);
+    CHECK(t.Update(&s.rend,7) && !t.IsPlaying() && t.GetTime()==0);
+    CHECK(t.Configure(R::Once,1,0) && t.Play());
+    CHECK(t.Update(&s.rend,5) && t.GetTime()==4 && !t.IsPlaying());
+    CHECK(t.Revision()==revision);
+    CheckLog(dir,{"timeline.transport source=sequencer outcome=rejected","turns=201","direction=-1","hold_s=1.00"});
+}
 void Motion(const fs::path& dir) {
     Stage stage;
     auto& t = stage.timeline;
@@ -312,7 +341,7 @@ void Panel(const fs::path& dir) {
         ImGui::Render();
     }
     ImGui::DestroyContext();
-    CheckLog(dir, {"panel=Sequencer/Library+Motion","dpi=2.00 narrow=1","action=refresh"});
+    CheckLog(dir, {"panel=Sequencer/Library+Motion","panel=Sequencer/Playback","dpi=2.00 narrow=1","action=refresh"});
     auto log=Read(dir/"log.txt");
     CHECK(log.find("action=refresh")==log.rfind("action=refresh"));
 }
@@ -337,6 +366,7 @@ void SequencerTest(std::string_view test, const std::filesystem::path& dir) {
     else if (test == "sequence-files") Files(dir);
     else if (test == "sequence-protection") Protection(dir);
     else if (test == "sequence-motion") Motion(dir);
+    else if (test == "sequence-transport") Transport(dir);
     else if (test == "sequence-camera") Camera(dir);
     else if (test == "sequence-edit") Edit();
     else if (test == "sequence-capacity") Capacity();
