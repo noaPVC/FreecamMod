@@ -7,6 +7,7 @@ Works with Seamless Co-op, ER Reforged. Tested on EldenModLoader, modengine2, me
 <img width="1920" height="1080" alt="2086FD~1" src="https://github.com/user-attachments/assets/cd09f0ce-e9cb-44be-943c-8df30cf57fe9" />
 
 ## Features
+- Hide pickup glows, the player, or enemies and NPCs independently for offline shots
 - Freeze game, player, and entities independently
 - Change weather/daytime 
 - Teleport to camera
@@ -24,6 +25,8 @@ Works with Seamless Co-op, ER Reforged. Tested on EldenModLoader, modengine2, me
 
 ## Director controls
 
+- **Features → Shot visibility** has three independent checkboxes. Enable freecam with **F1**, then check **Hide pickup glows**, **Hide player**, or **Hide enemies & NPCs**. Check both character boxes for an empty shot. The NPC group includes friendly characters and mounts. The controls start unchecked and reset when freecam stops. They affect presentation only. Characters can still act, and items can still be collected.
+- These filters require the matching English WW 2.7.2.0 build and a single local player. If an effect stays frozen, advance a frame or resume briefly. Clear the filters with the game running before unloading the mod. Live coverage of loot variants, gear, shadows and separate effects still needs visual testing.
 - **Features → Shake & smoothing** has separate manual and timeline shake switches, both off by default. Set local travel in centimetres, angle in degrees, frequency and seed. **L** holds a clean manual shot. Timeline shake still runs while locked. Recordings, slots and source keys stay clean. Increase damping for a quicker stop or choose **Clear inertia**.
 - **Sequencer → Follow player position** adds the player's displacement to the position track on each Play. Rotation stays independent. Missing player data or a jump over 32 m stops playback. This session option never moves the player or changes map loading.
 - **Keybinds → Controller** remaps the ten digital actions. Selecting an occupied button swaps actions. Choose **NONE** to unbind. Stick and trigger swaps and deadzone are available here. Release held buttons and center the controls after changes or reconnect.

@@ -1,5 +1,101 @@
 # Freecam development
 
+## Shot visibility
+
+With freecam active, open **Features → Shot visibility**. The three independent
+ImGui checkboxes use the existing collapsible Features panel, tooltip, disabled
+and wrapping conventions. They default to off on attach and reset on camera stop.
+They do not change the INI, freeze targets, gameplay flags, inventory or save data.
+Use offline only. A second player in the existing player list disables filtering.
+
+### What the switches cover
+
+- **Hide pickup glows** targets visual emitters. The stock WW 2.7.2.0 map-item
+  paths select placed, detached and corpse-attached treasure from bases 6100,
+  6200 and 6300 plus a type nibble. A separate path selects loose-item effects.
+  The allowlist is the observed intersection with the common FXR archive,
+  IDs 500–504, 506, 6100–6103, 6109, 6110, 6200–6203, 6210 and 6300–6303.
+  Adjacent IDs such as 505 pass through. A mod that reuses these IDs for other
+  effects can hide those too. Custom FX, prompts and physical props are outside
+  the filter.
+- **Hide player** skips local character display submissions, including up to
+  27 equipped part slots. **Hide enemies & NPCs** skips other recognized
+  EnemyIns and PlayerIns models in the world character list. This includes
+  friendly NPCs and can include mounts and summons. It does not evaluate hostility.
+  Both switches together target both groups. Separate spells, lights, shadows,
+  decals and attachment systems can still be visible.
+
+The version gate is shared with Flight. `shot_layout.h` checks the native code
+and relocated method entries separately for models and effects before installing
+optional hooks. A mismatch or conflict leaves the corresponding controls disabled.
+Model selection follows ChrIns +0x50, PlayerIns +0x648, assembly +0x28 and
+CSModelIns +0x18. The existing worker reads a bounded snapshot using checked
+copies at most once per 32 ms during steady collection. It checks the world,
+local player and list again before publication. Render threads only compare
+display identities against pinned snapshots. Camera and snapshot data expire
+after 500 ms. There are no actor scans on camera updates or when the controls
+are off.
+
+The native FX update calls the visibility predicate on particle and auxiliary
+emitters. The checked caller, emitter type, owner at +0x18 and FXR ID select
+the filter. The draw query only filters the return value. At a live update,
+the native emitter setter propagates the change to existing particles. The
+owner's visibility remains under game control. Only emitters hidden by this mod
+receive a restore request, and only from a new live callback with a visible
+parent. A node unlink retires its identity before reuse. No saved address is
+dereferenced to perform recovery. A stopped simulation can delay both directions.
+Resume briefly with the boxes cleared before explicit unload. On normal exit
+the worker allows up to 250 ms for updates. If they never arrive an effect may
+remain hidden until the game refreshes it or the area reloads. Process detach
+does not wait.
+
+### Evidence and verification
+
+The Log tab and local `Freecam/log.txt` show the following events. Counters
+are cumulative over the DLL session. No model identifiers or coordinates are logged.
+
+| Event | Interpretation |
+|---|---|
+| `visibility.attach` | `layout=7 ready=7 default=0` means all checks and hooks succeeded with no filters selected. Bits 1, 2 and 4 mean pickups, player and other characters. |
+| `visibility.change` | Source, target, request and resulting mask. A menu acceptance records intent. Camera stop clears the mask. |
+| `visibility.models` | Inspect status, actor/model counts, skipped submissions and scan time. A stale snapshot, busy bank or failed read can leave a model visible. Limits are 1,024 actors and 4,096 displays. |
+| `visibility.pickups` | Compare queries, matched, hidden by family, restored, retired on native change or unlink, draw skips and pending emitters. Zero matches while standing by visible loot needs a running-frame check. Invalid reads fail open. There are 8,192 ticket slots and 16 probes per insert. A full window leaves the emitter alone and increments capacity drops. |
+| `visibility.cost` | Divide cumulative nanoseconds by samples for average added lookup or filter cost. One in 256 active calls is measured. Status changes are counted even when summary lines are coalesced. |
+| `visibility.detach` | `updates_missing` means restoration could not be confirmed before teardown. |
+| `ui.layout panel=Features/ShotVisibility` | Check available width, scale and narrow warnings. |
+
+Build with `FREECAM_BUILD_TESTS=ON` and run the following in the build directory.
+The optional second command reads PE headers and section bytes as data. It never
+loads the game. Substitute the path of a matching local executable.
+
+```powershell
+ctest -C Release -R shot-visibility --output-on-failure
+.\Release\FreecamShotTests.exe --layout "<path-to-eldenring.exe>"
+```
+
+The fixture runs production code on owned memory with test sinks. It covers
+all eight combinations, equipment endpoints, both emitter types, native hidden
+state, death and reuse, unrelated IDs, unsupported layouts, stale and invalid
+reads, capacity, concurrent publication, session reset, real ImGui clicks,
+three DPI scales and bounded log evidence. It does not execute game code.
+
+The first offline in-game check confirmed the three switches individually.
+The log showed player and NPC model submissions being skipped. Across two
+pickup toggles it recorded 64 placed-loot emitter hides and 64 restores,
+with none pending. These counts measure emitter transitions, not unique items.
+Detached, corpse-attached and loose drops did not appear in that sample.
+
+For further visual checks, lock a view of a pickup with **L**. Save matched
+before/after screenshots for each switch and all three together. Check a placed
+white or purple beam, a newly dropped item, a corpse drop, a friendly NPC,
+an enemy, armor and held weapons. Verify a nearby Grace and unrelated spell
+stay visible. Repeat running and paused, then step or resume, change equipment,
+move to another area, switch freecam off and check restoration. At 100%, 150%
+and 200% DPI check wrapping, tooltips, disabled states and menu hiding with
+**End**. Compare frame times with the same resolution and view. Record any
+residual effect, stale shadow or missed model with its log interval. Combined
+filters in-game, other mod combinations and GPU cost remain unverified.
+
 ## Menu startup and recovery
 
 Input and DX12 share the exact HWND captured during startup. ModUtils uses translation-unit-local

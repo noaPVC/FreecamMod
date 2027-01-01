@@ -21,6 +21,7 @@
 #endif
 #include "hook/code_cave.h"
 #include "hook/dx12hook.h"
+#include "hook/shot_visibility.h"
 #include "utils/time.h"
 #include "utils/memory.h"
 #include "utils/types.h"
@@ -63,6 +64,8 @@ bool Freecam::Initialize() {
     if (!hookManager.EnableAll()) return false;
 
     if (!hookManager.GetDaytimeUpdateCave().Hook(GameDataManager::DaytimeUpdateFunc.address)) return false;
+    ShotVisibility::Attach(Flight::DetectBuild() == Flight::Build::Ww2720,
+        uintptr_t(GetModuleHandleW(nullptr)), GameDataManager::WorldChrMan.address);
 
     Overlay::SetImGuiInitCallback([this]() { gui.Initialize(); });
     Overlay::SetRenderCallback([this]() { gui.Render(); });
@@ -87,6 +90,7 @@ void Freecam::Run() {
     while (isRunning) {
         CaptureSize::control.Pump();
         freeCamera.PumpOptionRetry();
+        ShotVisibility::Pump();
         auto now = std::chrono::steady_clock::now();
         if (now >= nextDrain) {
             DX12Hook::CheckStartup();
@@ -274,6 +278,7 @@ void Freecam::Update(GameData::GameRend* gameRend) {
         const auto day = freeCamera.GetFlightTrace().IsCapturing()
             ? hookManager.GetDaytimeUpdateCave().ObserveDay() : Flight::Day{};
         freeCamera.Update(gameRend, deltaTime, timelinePlaying, nullptr, day);
+        ShotVisibility::Camera(freeCamera.IsEnabled());
 
         if (!Overlay::IsInitialized()) input.Reset();
     }
@@ -314,6 +319,7 @@ void Freecam::Dispose(bool processDetach) {
     DX12Hook::Uninitialize();
 
     freeCamera.DisableCamera();
+    ShotVisibility::Detach(processDetach);
 	speedhack.Disable();
     hookManager.Shutdown();
     input.UnhookWndProc(ModUtils::muWindow);
